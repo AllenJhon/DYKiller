@@ -88,6 +88,10 @@ static NSString *const DKKeyGlassTabBarPadPosition = @"DYKillerGlassTabBarPadPos
 // 底栏动态收缩（单选）：0 关闭 / 1 左侧 / 2 右侧；仅 iPhone 生效。
 static NSString *const DKKeyGlassTabBarCollapse = @"DYKillerGlassTabBarCollapse";
 static NSString *const DKKeyGlassTabBarCollapseHideDot = @"DYKillerGlassTabBarCollapseHideDot";
+// 闲置自动贴边（单选）：0 关闭 / 1 一秒 / 2 三秒 / 3 五秒；需动态收缩底栏开启，仅 iPhone 生效。
+static NSString *const DKKeyGlassTabBarAutoTuck = @"DYKillerGlassTabBarAutoTuck";
+// 贴边后文案下沉（开关）：收缩时昵称文案、底部相关栏目与进度条一起下沉到屏幕最底部。未写入时默认开。
+static NSString *const DKKeyGlassTabBarCollapseSink = @"DYKillerGlassTabBarCollapseSink";
 // 悬浮玻璃底栏尺寸（百分比，100 为抖音默认效果）：胶囊等比缩放、胶囊长度、拍摄圆键直径，三者都以底边为锚。
 // 常规范围由 DKAdjustRange 登记，开启「扩展所有缩放与位移」后放宽。
 static NSString *const DKKeyGlassTabBarCapsuleHeight = @"DYKillerGlassTabBarCapsuleHeight";

@@ -42,6 +42,8 @@ static NSSet<NSString *> *DKGlassGatedKeySet(void) {
                DKKeyGlassTabBarPlusSize,
                DKKeyGlassTabBarCollapse,
                DKKeyGlassTabBarCollapseHideDot,
+               DKKeyGlassTabBarAutoTuck,
+               DKKeyGlassTabBarCollapseSink,
                DKKeyAudioVizPosition,
                DKKeyAudioVizStyle,
                DKKeyMediaSaveGlass,

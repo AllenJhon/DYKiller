@@ -23,6 +23,13 @@ DKTabBarCollapseSide DKTabBarCollapseCurrentSide(void);
 void DKTabBarCollapseAttach(UIView *view);
 void DKTabBarCollapseDetach(void);
 
+/// 收缩状态变化时由玻璃底栏通知：驱动闲置计时与文案下沉动画。
+void DKTabBarCollapseStateDidChange(BOOL collapsed);
+
+/// 当前文案下沉量（pt，正数向下）：收缩且「贴边后文案下沉」开启时动画到贴底量，展开时回到 0。
+/// 昵称文案、底部相关栏目、进度条与图片指示器的上移计算统一减去它，保持彼此相对位置。
+CGFloat DKTabBarCollapseSinkAmount(void);
+
 #ifdef __cplusplus
 }
 #endif

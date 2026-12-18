@@ -6,6 +6,11 @@
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DKUtils.h"
+#import "DKAdjustRange.h"
+#import "DKInfoAppearance.h"
+#import "DKProgressOffset.h"
+#import "DKRelatedBarOffset.h"
+#import <QuartzCore/QuartzCore.h>
 #import "DouyinHeaders.h"
 
 @interface _TtC5UIKit20_UITabBarPlatterView : UIView
@@ -101,6 +106,152 @@ void DKTabBarCollapseDetach(void) {
     [gPan.view removeGestureRecognizer:gPan];
 }
 
+#pragma mark - 闲置自动贴边与文案下沉
+
+// 闲置档位：0 关闭 / 1 一秒 / 2 三秒 / 3 五秒；未写入时默认三秒（仍需先开启动态收缩底栏）。
+static NSTimeInterval DKAutoTuckDelay(void) {
+    id value = [NSUserDefaults.standardUserDefaults objectForKey:DKKeyGlassTabBarAutoTuck];
+    NSInteger choice = [value isKindOfClass:NSNumber.class] ? [value integerValue] : 2;
+    switch (choice) {
+        case 1: return 1.0;
+        case 2: return 3.0;
+        case 3: return 5.0;
+        default: return 0;
+    }
+}
+
+// 贴边后文案下沉开关；未写入时默认开。
+static BOOL DKCollapseSinkEnabled(void) {
+    id value = [NSUserDefaults.standardUserDefaults objectForKey:DKKeyGlassTabBarCollapseSink];
+    return [value isKindOfClass:NSNumber.class] ? [value boolValue] : YES;
+}
+
+static BOOL gDKCollapsed = NO;
+static BOOL gDKKeyboardVisible = NO;
+static NSTimer *gDKIdleTimer = nil;
+static NSTimeInterval gDKLastTouchReset = 0;
+
+// 下沉量动画：当前值逐帧趋向目标，昵称文案、相关栏目、进度条与图片指示器在各自上移计算里减去它。
+static CGFloat gDKSinkAmount = 0;
+static CGFloat gDKSinkTarget = 0;
+static CADisplayLink *gDKSinkLink = nil;
+
+CGFloat DKTabBarCollapseSinkAmount(void) {
+    return gDKSinkAmount;
+}
+
+// 下沉到最底部：以本机实测的进度条原生底边距离为基准，沉到距屏幕底边约 4pt；
+// 还没测得时按安全区 + 底栏高 49 估算。用户自己的进度条上移量一并算入，保证最终贴底。
+static CGFloat DKCollapseSinkTargetAmount(void) {
+    if (!gDKCollapsed || !DKCollapseSinkEnabled()) return 0;
+    CGFloat target = 0;
+    id base = [NSUserDefaults.standardUserDefaults objectForKey:DKKeyProgressBaseBottom];
+    if ([base isKindOfClass:NSNumber.class] && [base doubleValue] > 30 && [base doubleValue] < 160) {
+        target = [base doubleValue] + DKAdjustValue(DKKeyProgressOffset) - 4.0;
+    } else {
+        UIView *host = DKGlassBarHostCurrent();
+        CGFloat safeBottom = host.window.safeAreaInsets.bottom;
+        target = safeBottom + 49.0 - 4.0 + DKAdjustValue(DKKeyProgressOffset);
+    }
+    return MIN(120.0, MAX(0.0, target));
+}
+
+@interface DKTabBarSinkAnimator : NSObject
+@end
+
+@implementation DKTabBarSinkAnimator
+- (void)step:(CADisplayLink *)link {
+    CGFloat diff = gDKSinkTarget - gDKSinkAmount;
+    if (fabs(diff) < 0.5) {
+        gDKSinkAmount = gDKSinkTarget;
+        [link invalidate];
+        if (gDKSinkLink == link) gDKSinkLink = nil;
+    } else {
+        // 与系统底栏形变接近的节奏：约 0.35 秒到位。
+        gDKSinkAmount += diff * 0.22;
+    }
+    DKInfoAppearanceRefresh();
+    DKRelatedBarOffsetRefresh();
+    DKProgressOffsetRefreshAll();
+}
+@end
+
+static DKTabBarSinkAnimator *gDKSinkAnimator = nil;
+
+static void DKCollapseSinkAnimateToTarget(void) {
+    gDKSinkTarget = DKCollapseSinkTargetAmount();
+    if (fabs(gDKSinkTarget - gDKSinkAmount) < 0.5) {
+        gDKSinkAmount = gDKSinkTarget;
+        DKInfoAppearanceRefresh();
+        DKRelatedBarOffsetRefresh();
+        DKProgressOffsetRefreshAll();
+        return;
+    }
+    if (!gDKSinkAnimator) gDKSinkAnimator = [[DKTabBarSinkAnimator alloc] init];
+    if (!gDKSinkLink) {
+        gDKSinkLink = [CADisplayLink displayLinkWithTarget:gDKSinkAnimator selector:@selector(step:)];
+        [gDKSinkLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    }
+}
+
+static BOOL DKAutoTuckBarVisible(void) {
+    UIView *bar = DKGlassBarHostCurrent().superview;
+    return bar.window && !bar.isHidden && bar.alpha > 0.01;
+}
+
+// 评论、分享等以模态呈现的面板打开时不自动贴边；键盘弹起（聊天/评论输入）时同样跳过。
+static BOOL DKAutoTuckBlockedByOverlay(void) {
+    if (gDKKeyboardVisible) return YES;
+    UIView *bar = DKGlassBarHostCurrent().superview;
+    UIViewController *root = bar.window.rootViewController;
+    return root.presentedViewController != nil;
+}
+
+static void DKAutoTuckSchedule(void);
+
+static void DKAutoTuckFire(void) {
+    gDKIdleTimer = nil;
+    if (gDKCollapsed || DKAutoTuckDelay() <= 0 || DKTabBarCollapseCurrentSide() == DKTabBarCollapseSideOff
+        || !DKGlassTabBarActive()) return;
+    // 底栏被抖音隐藏（清屏、聊天页等）或有面板/键盘时不收，重新等一个完整闲置周期。
+    if (!DKAutoTuckBarVisible() || DKAutoTuckBlockedByOverlay()) {
+        DKAutoTuckSchedule();
+        return;
+    }
+    DKGlassTabBarSetCollapsed(YES);
+}
+
+static void DKAutoTuckSchedule(void) {
+    [gDKIdleTimer invalidate];
+    gDKIdleTimer = nil;
+    NSTimeInterval delay = DKAutoTuckDelay();
+    if (delay <= 0 || gDKCollapsed || DKTabBarCollapseCurrentSide() == DKTabBarCollapseSideOff
+        || !DKCollapseSupported()) return;
+    gDKIdleTimer = [NSTimer scheduledTimerWithTimeInterval:delay repeats:NO
+                                                     block:^(__unused NSTimer *timer) { DKAutoTuckFire(); }];
+}
+
+// 任意触摸都算活动：重置闲置计时。滑动时触摸事件很密，节流到 0.25 秒一次。
+static void DKAutoTuckNoteActivity(void) {
+    if (gDKCollapsed || DKAutoTuckDelay() <= 0) return;
+    NSTimeInterval now = CACurrentMediaTime();
+    if (now - gDKLastTouchReset < 0.25) return;
+    gDKLastTouchReset = now;
+    DKAutoTuckSchedule();
+}
+
+void DKTabBarCollapseStateDidChange(BOOL collapsed) {
+    gDKCollapsed = collapsed;
+    if (collapsed) {
+        [gDKIdleTimer invalidate];
+        gDKIdleTimer = nil;
+    } else {
+        DKAutoTuckSchedule();
+    }
+    DKCollapseSinkAnimateToTarget();
+}
+
+
 #pragma mark - Hook
 
 %group DKTabBarCollapseHooks
@@ -145,11 +296,28 @@ void DKTabBarCollapseDetach(void) {
 
 %end
 
+// 旁听全部触摸给闲置计时续命，不拦截、不改动事件本身。
+%hook UIWindow
+
+- (void)sendEvent:(UIEvent *)event {
+    %orig;
+    if (event.type != UIEventTypeTouches) return;
+    for (UITouch *touch in event.allTouches) {
+        if (touch.phase == UITouchPhaseBegan || touch.phase == UITouchPhaseMoved) {
+            DKAutoTuckNoteActivity();
+            break;
+        }
+    }
+}
+
+%end
+
 %end
 
 #pragma mark - 设置项注册
 
 %ctor {
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{ DKKeyGlassTabBarCollapseSink: @YES }];
     DKSettingsRegister(DKKeyGlassTabBarCollapse, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeChoice(DKKeyGlassTabBarCollapse, @"动态收缩底栏",
                                                  @[ @"关闭", @"左侧", @"右侧", @"中间" ]);
@@ -160,7 +328,37 @@ void DKTabBarCollapseDetach(void) {
             @"收缩后圆键以外的位置不拦截点击，拍摄键一起隐藏。需开启「悬浮玻璃底栏」，仅 iPhone 可用。");
     });
 
+    DKSettingsRegister(DKKeyGlassTabBarAutoTuck, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeChoiceWithDefault(DKKeyGlassTabBarAutoTuck, @"闲置自动贴边",
+            @[ @"关闭", @"1秒", @"3秒", @"5秒" ], 2);
+        DKSettingsOnChange(item, ^{ DKAutoTuckSchedule(); });
+        return DKSettingsWithInfo(item,
+            @"底栏展开后闲置到设定秒数，自动收缩贴边为圆键；触摸、滑动或点圆键展开都会重新计时。"
+            @"键盘弹起、评论等面板打开或底栏被隐藏时不自动收缩。需开启「动态收缩底栏」，仅 iPhone 可用。");
+    });
+
+    DKSettingsRegister(DKKeyGlassTabBarCollapseSink, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyGlassTabBarCollapseSink, @"贴边后文案下沉",
+            @"收缩时昵称文案、底部相关栏目与进度条一起下沉到屏幕最底部");
+        DKSettingsOnChange(item, ^{ DKCollapseSinkAnimateToTarget(); });
+        return DKSettingsWithInfo(item,
+            @"底栏收缩贴边后，左下昵称文案、底部相关栏目、进度条与图片指示器整体下沉，"
+            @"进度条贴到屏幕最底边；展开底栏时平滑恢复原位。默认开启，需开启「动态收缩底栏」。");
+    });
+
     if (DKCollapseSupported()) {
         %init(DKTabBarCollapseHooks);
+        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+        [center addObserverForName:UIKeyboardWillShowNotification object:nil queue:NSOperationQueue.mainQueue
+                        usingBlock:^(__unused NSNotification *note) { gDKKeyboardVisible = YES; }];
+        [center addObserverForName:UIKeyboardWillHideNotification object:nil queue:NSOperationQueue.mainQueue
+                        usingBlock:^(__unused NSNotification *note) {
+                            gDKKeyboardVisible = NO;
+                            DKAutoTuckSchedule();
+                        }];
+        [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil
+                             queue:NSOperationQueue.mainQueue
+                        usingBlock:^(__unused NSNotification *note) { DKAutoTuckSchedule(); }];
+        DKAutoTuckSchedule();
     }
 }

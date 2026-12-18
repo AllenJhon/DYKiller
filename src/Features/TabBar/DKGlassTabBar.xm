@@ -1138,6 +1138,7 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, NSArray *buttons) {
     gBarHost.delegate = nil;
     gBarHost = nil;
     gHostSide = DKTabBarCollapseSideOff;
+    if (gCollapsed) DKTabBarCollapseStateDidChange(NO);
     gCollapsed = NO;
     gCollapsePlatter = nil;
     gCollapseDot = nil;
@@ -1275,6 +1276,7 @@ void DKGlassTabBarSetCollapsed(BOOL collapsed) {
     DKGlassApplyItemImages();
     ((void (*)(id, SEL, BOOL))objc_msgSend)(provider, selector, collapsed);
     DKGlassAnimatePlusKey();
+    DKTabBarCollapseStateDidChange(collapsed);
 }
 
 // 点圆键由系统直接展开，胶囊一显示就同步状态，拍摄键与系统形变同时开始。
@@ -1283,6 +1285,7 @@ void DKGlassTabBarPlatterDidShow(UIView *platter) {
     gCollapsed = NO;
     DKGlassApplyItemImages();
     DKGlassAnimatePlusKey();
+    DKTabBarCollapseStateDidChange(NO);
 }
 
 UIView *DKGlassTabBarCollapsePlatter(void) {
