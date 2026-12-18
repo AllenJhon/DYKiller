@@ -189,9 +189,6 @@ static void DKInfoApplyRows(UIStackView *stack, CGFloat offset) {
 // 按元素基类 / 协议分昵称、文案与发布信息组。
 void DKInfoAppearanceApplyStack(AWEElementStackView *stack) {
     if (!DKInfoIsLeftStack(stack)) return;
-    // 备用切换信号：当前条的名称文案栈布局时补报一次（同一控制器重复报告不重置计时），
-    // 防止 isDisplaying/isPreload 的 setter 通知没到时文案不重新显示。
-    if (stack.window) DKTabBarCollapseNoteCurrentInteraction(DKPlayInteractionControllerForView(stack));
     DKInfoApplyRows(stack, DKInfoOffset(stack));
 }
 
@@ -207,8 +204,6 @@ void DKInfoAppearanceRefresh(void) {
         return;
     }
     for (UIStackView *stack in gDKInfoStacks.allObjects) {
-        // 直接施加显隐，不只依赖布局链（布局入口里其他功能可能改动同一栈）。
-        DKTabBarCollapseApplyInfoVisibility(stack);
         [stack setNeedsLayout];
         [stack layoutIfNeeded];
     }

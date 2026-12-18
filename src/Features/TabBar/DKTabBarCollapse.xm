@@ -141,7 +141,7 @@ static BOOL gDKInfoHidden = NO;
 static NSTimer *gDKInfoTimer = nil;
 static __weak AWEPlayInteractionViewController *gDKCurrentInteraction = nil;
 static __weak AWEPlayInteractionViewController *gDKLastShownInteraction = nil;
-static NSInteger gDKInfoPostpones = 0;
+static NSTimeInterval gDKLastShownTime = 0;
 
 static BOOL DKAutoTuckBlockedByOverlay(void);
 
@@ -200,31 +200,25 @@ static void DKInfoScheduleHide(void) {
     [gDKInfoTimer invalidate];
     gDKInfoTimer = nil;
     if (!DKInfoAutoHideEnabled()) return;
-    // 通用模式计时：滑动等 tracking 期间也照常到点，不被 runloop 模式拖住。
-    gDKInfoTimer = [NSTimer timerWithTimeInterval:kDKInfoShowDuration repeats:NO
-                                            block:^(__unused NSTimer *timer) {
+    gDKInfoTimer = [NSTimer scheduledTimerWithTimeInterval:kDKInfoShowDuration repeats:NO
+                                                       block:^(__unused NSTimer *timer) {
         gDKInfoTimer = nil;
         if (!DKInfoAutoHideEnabled()) return;
-        // 键盘弹起期间不隐藏；评论/分享面板打开期间推迟再检查，但最多推迟 3 次，
-        // 避免守卫误判（面板状态卡住）时永远不隐藏。
-        BOOL panelShowing = DKAutoTuckBlockedByOverlay()
-            || (gDKCurrentInteraction && [gDKCurrentInteraction isCommentVCShowing]);
-        if (gDKKeyboardVisible || (panelShowing && gDKInfoPostpones < 3)) {
-            gDKInfoPostpones++;
+        // 键盘弹起、评论/分享面板打开期间不隐藏：推迟一个完整 3 秒再检查，
+        // 面板关闭后最多再显示约 3 秒才隐藏。
+        if (DKAutoTuckBlockedByOverlay()
+            || (gDKCurrentInteraction && [gDKCurrentInteraction isCommentVCShowing])) {
             DKInfoScheduleHide();
             return;
         }
-        gDKInfoPostpones = 0;
         gDKInfoHidden = YES;
         DKInfoRefreshAll();
     }];
-    [NSRunLoop.mainRunLoop addTimer:gDKInfoTimer forMode:NSRunLoopCommonModes];
 }
 
 // 显示名称文案并重新计 3 秒：切换视频、手动展开底栏时调用。开关关时只恢复显示，不计时。
 static void DKInfoShowForDuration(void) {
     gDKInfoHidden = NO;
-    gDKInfoPostpones = 0;
     DKInfoRefreshAll();
     DKInfoScheduleHide();
 }
@@ -242,14 +236,14 @@ static void DKInfoAutoHideSettingChanged(void) {
 }
 
 // 新视频成为当前（交互控制器 isDisplaying 且非预加载）时重新显示并计时；
-// 同一控制器重复通知（循环播放、评论返回、布局补报等）不重置计时，
-// 直到它停止显示后再次成为当前（刷走再刷回）才重新计。
-void DKTabBarCollapseNoteCurrentInteraction(UIViewController *controller) {
-    AWEPlayInteractionViewController *interaction = (AWEPlayInteractionViewController *)controller;
-    if (!interaction.isDisplaying || interaction.isPreload) return;
-    gDKCurrentInteraction = interaction;
-    if (interaction == gDKLastShownInteraction) return;
-    gDKLastShownInteraction = interaction;
+// 同一控制器短时间内重复通知（评论返回等）只计一次，刷走再刷回则重新计。
+static void DKInfoNoteCurrentInteraction(AWEPlayInteractionViewController *controller) {
+    if (!controller.isDisplaying || controller.isPreload) return;
+    gDKCurrentInteraction = controller;
+    NSTimeInterval now = CACurrentMediaTime();
+    if (controller == gDKLastShownInteraction && now - gDKLastShownTime < 1.0) return;
+    gDKLastShownInteraction = controller;
+    gDKLastShownTime = now;
     DKInfoShowForDuration();
 }
 
@@ -361,17 +355,12 @@ void DKTabBarCollapseStateDidChange(BOOL collapsed) {
 
 - (void)setIsDisplaying:(BOOL)isDisplaying {
     %orig;
-    if (isDisplaying) {
-        DKTabBarCollapseNoteCurrentInteraction(self);
-    } else if (self == gDKLastShownInteraction) {
-        // 刷走后清掉记录，刷回同一条时重新显示计 3 秒。
-        gDKLastShownInteraction = nil;
-    }
+    if (isDisplaying) DKInfoNoteCurrentInteraction(self);
 }
 
 - (void)setIsPreload:(BOOL)isPreload {
     %orig;
-    if (!isPreload) DKTabBarCollapseNoteCurrentInteraction(self);
+    if (!isPreload) DKInfoNoteCurrentInteraction(self);
 }
 
 %end
