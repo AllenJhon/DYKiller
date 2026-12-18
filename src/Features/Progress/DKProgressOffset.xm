@@ -10,7 +10,6 @@
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import "DKRelatedBarOffset.h"
-#import "DKTabBarCollapse.h"
 
 static const long long DKProgressStateStable = 1;  // 状态机常态
 static const long long DKProgressStateWakeup = 2;  // 状态机唤醒态（暂停、拖动）
@@ -118,8 +117,7 @@ static BOOL DKStoryIndicatorMeasure(AWEStoryProgressContainerView *view, CGFloat
 }
 
 static void DKStoryIndicatorApply(UIView *view) {
-    CGFloat offset = DKAdjustValue(DKKeyStoryIndicatorOffset) - DKTabBarCollapseSinkAmount();
-    DKAdjustTransform(view, CGAffineTransformMakeTranslation(0, -offset));
+    DKAdjustTransform(view, CGAffineTransformMakeTranslation(0, -DKAdjustValue(DKKeyStoryIndicatorOffset)));
 }
 
 void DKStoryIndicatorLayout(UIView *view) {
@@ -213,11 +211,6 @@ NSString *DKProgressOffsetStatus(void) {
     return out;
 }
 
-void DKProgressOffsetRefreshAll(void) {
-    DKProgressOffsetRefresh();
-    DKStoryIndicatorRefresh();
-}
-
 #pragma mark - Hook
 
 %group DKProgressOffsetFeedHooks
@@ -225,7 +218,7 @@ void DKProgressOffsetRefreshAll(void) {
 
 - (double)posAdjustY {
     // 在布局策略这一处施加：拖动区与时长读数都读它的结果，随之自动跟随；施加量记到 edc 供测量时扣回。
-    CGFloat offset = DKAdjustValue(DKKeyProgressOffset) - DKTabBarCollapseSinkAmount();
+    CGFloat offset = DKAdjustValue(DKKeyProgressOffset);
     AWEArchEventDataController *edc = [self respondsToSelector:@selector(edc)] ? [self edc] : nil;
     if (edc) objc_setAssociatedObject(edc, DKProgressOffsetAppliedKey, @(offset), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return %orig + offset;

@@ -7,7 +7,6 @@
 #import "DKProgressTime.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
-#import "DKTabBarCollapse.h"
 
 typedef NS_ENUM(NSInteger, DKInfoRowKind) {
     DKInfoRowOther = 0,
@@ -133,8 +132,7 @@ static CGFloat DKInfoScale(DKInfoRowKind kind) {
 
 // 视频时长显示在进度条上方时先让出它要的高度，设置的上移量（可为负）叠加在让位之上。
 static CGFloat DKInfoOffset(AWEElementStackView *stack) {
-    // 底栏贴边收缩时整栈随进度条一起下沉到最底部，展开时下沉量回到 0。
-    return DKAdjustValue(DKKeyInfoOffset) + DKProgressTimeLift(stack) - DKTabBarCollapseSinkAmount();
+    return DKAdjustValue(DKKeyInfoOffset) + DKProgressTimeLift(stack);
 }
 
 #pragma mark - 内容底边

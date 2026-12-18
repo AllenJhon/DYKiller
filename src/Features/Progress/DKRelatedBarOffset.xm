@@ -8,7 +8,6 @@
 #import "DKKeys.h"
 #import "DKUtils.h"
 #import "DouyinHeaders.h"
-#import "DKTabBarCollapse.h"
 #import <objc/runtime.h>
 
 static NSHashTable<UIView *> *gDKRelatedBarStacks;
@@ -27,13 +26,13 @@ void DKRelatedBarOffsetApplyStack(UIView *stack) {
     }
     if (!gDKRelatedBarStacks) gDKRelatedBarStacks = [NSHashTable weakObjectsHashTable];
     [gDKRelatedBarStacks addObject:stack];
-    CGFloat offset = DKAdjustValue(DKKeyRelatedBarOffset) - DKTabBarCollapseSinkAmount();
+    CGFloat offset = DKAdjustValue(DKKeyRelatedBarOffset);
     if (offset == 0 && !owned) return;
     DKAdjustTransform(stack, CGAffineTransformMakeTranslation(0, -offset));
     objc_setAssociatedObject(stack, &kDKRelatedBarOffsetOwnedKey, offset != 0 ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-void DKRelatedBarOffsetRefresh(void) {
+static void DKRelatedBarOffsetRefresh(void) {
     for (UIView *stack in gDKRelatedBarStacks.allObjects) DKRelatedBarOffsetApplyStack(stack);
 }
 

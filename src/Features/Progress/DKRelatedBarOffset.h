@@ -6,8 +6,6 @@
 extern "C" {
 #endif
 void DKRelatedBarOffsetApplyStack(UIView *stack);
-/// 下沉动画逐帧刷新已见底部相关栏目。
-void DKRelatedBarOffsetRefresh(void);
 NSString *DKRelatedBarOffsetStatus(void);
 #ifdef __cplusplus
 }
