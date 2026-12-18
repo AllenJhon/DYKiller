@@ -10,6 +10,7 @@
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import "DKRelatedBarOffset.h"
+#import "DKTabBarCollapse.h"
 
 static const long long DKProgressStateStable = 1;  // 状态机常态
 static const long long DKProgressStateWakeup = 2;  // 状态机唤醒态（暂停、拖动）
@@ -81,12 +82,15 @@ void DKProgressOffsetLayoutContainer(UIView *container) {
     if (!DKProgressOffsetSliderIn(container)) return;
     if (!gDKProgressOffsetContainers) gDKProgressOffsetContainers = [NSHashTable weakObjectsHashTable];
     [gDKProgressOffsetContainers addObject:container];
+    // 进度条随名称文案一起显示 3 秒后自动隐藏。
+    DKTabBarCollapseApplyInfoVisibility(container);
     CGFloat base = 0;
     if (DKProgressOffsetMeasureBar(container, &base)) DKProgressOffsetStoreBase(DKKeyProgressBaseBottom, base);
 }
 
 static void DKProgressOffsetRefresh(void) {
     for (UIView *container in gDKProgressOffsetContainers.allObjects) {
+        DKTabBarCollapseApplyInfoVisibility(container);
         AWEDProgressStateChangeContainer *state =
             DKProgressOffsetStateOf(DKProgressOffsetCore(DKProgressOffsetSliderIn(container)));
         if ([state respondsToSelector:@selector(reapplyCurrentStateAppearance)]) [state reapplyCurrentStateAppearance];
@@ -118,11 +122,16 @@ static BOOL DKStoryIndicatorMeasure(AWEStoryProgressContainerView *view, CGFloat
 
 static void DKStoryIndicatorApply(UIView *view) {
     DKAdjustTransform(view, CGAffineTransformMakeTranslation(0, -DKAdjustValue(DKKeyStoryIndicatorOffset)));
+    // 图片指示器随名称文案一起显示 3 秒后自动隐藏。
+    DKTabBarCollapseApplyInfoVisibility(view);
 }
 
 void DKStoryIndicatorLayout(UIView *view) {
-    // 只处理播放交互层实例：清屏页与别处的分段条不叠 transform。
-    if (!DKPlayInteractionControllerForView(view) || DKPlaybackOverlayIsPureControl(view)) return;
+    // 只处理播放交互层实例：清屏页与别处的分段条不叠 transform，也不参与文案自动隐藏。
+    if (!DKPlayInteractionControllerForView(view) || DKPlaybackOverlayIsPureControl(view)) {
+        DKTabBarCollapseRestoreHide(view);
+        return;
+    }
     if (!gDKStoryIndicators) gDKStoryIndicators = [NSHashTable weakObjectsHashTable];
     [gDKStoryIndicators addObject:view];
     DKStoryIndicatorApply(view);
@@ -134,6 +143,11 @@ void DKStoryIndicatorLayout(UIView *view) {
 
 static void DKStoryIndicatorRefresh(void) {
     for (UIView *view in gDKStoryIndicators.allObjects) DKStoryIndicatorApply(view);
+}
+
+void DKProgressOffsetRefreshAll(void) {
+    DKProgressOffsetRefresh();
+    DKStoryIndicatorRefresh();
 }
 
 #pragma mark - 位置同图片指示器

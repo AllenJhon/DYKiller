@@ -6,6 +6,8 @@
 extern "C" {
 #endif
 void DKRelatedBarOffsetApplyStack(UIView *stack);
+/// 文案显隐状态变化时刷新已见底部相关栏目（自动隐藏/恢复）。
+void DKRelatedBarOffsetRefresh(void);
 NSString *DKRelatedBarOffsetStatus(void);
 #ifdef __cplusplus
 }

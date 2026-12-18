@@ -15,6 +15,9 @@ void DKProgressOffsetLayoutContainer(UIView *container);
 /// 图片指示器布局或入窗后同步上移并测量原生底边（仅处理播放交互层实例）。
 void DKStoryIndicatorLayout(UIView *view);
 
+/// 文案显隐状态变化时刷新进度条容器与图片指示器（自动隐藏/恢复）。
+void DKProgressOffsetRefreshAll(void);
+
 /// 底部栏目以进度条原位为对齐零点；两条参考线重合时优先提示进度条。
 NSString *DKRelatedBarOffsetNote(NSInteger value);
 

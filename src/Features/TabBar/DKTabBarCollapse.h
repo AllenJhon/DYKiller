@@ -23,8 +23,16 @@ DKTabBarCollapseSide DKTabBarCollapseCurrentSide(void);
 void DKTabBarCollapseAttach(UIView *view);
 void DKTabBarCollapseDetach(void);
 
-/// 收缩状态变化时由玻璃底栏通知：驱动闲置自动贴边计时。
+/// 收缩状态变化时由玻璃底栏通知：驱动闲置自动贴边计时；手动展开时名称文案重新显示 3 秒。
 void DKTabBarCollapseStateDidChange(BOOL collapsed);
+
+/// 按当前文案显隐计时处理一个底部元素：显示期恢复，隐藏期淡出隐藏。
+/// 只动 alpha 与 userInteractionEnabled，不碰 hidden；抖音本来隐藏（alpha 为 0 或 hidden）的元素恢复后仍保持原样。
+/// 由各元素原有的布局/应用入口调用，隐藏期新出现或复用的视图也会被压住。
+void DKTabBarCollapseApplyInfoVisibility(UIView *view);
+
+/// 无条件恢复被自动隐藏的元素（元素不再属于隐藏范围时调用）；未被隐藏时无副作用。
+void DKTabBarCollapseRestoreHide(UIView *view);
 
 #ifdef __cplusplus
 }

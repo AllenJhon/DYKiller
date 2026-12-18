@@ -7,6 +7,7 @@
 #import "DKProgressTime.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
+#import "DKTabBarCollapse.h"
 
 typedef NS_ENUM(NSInteger, DKInfoRowKind) {
     DKInfoRowOther = 0,
@@ -181,6 +182,8 @@ static void DKInfoApplyRows(UIStackView *stack, CGFloat offset) {
                       ^CGFloat(UIView *row) { return DKInfoScale(DKInfoKindOfRowInStack(stack, row)); },
                       ^CGFloat(UIView *row) { return DKInfoRowContentBottom(row); });
     DKAdjustTransform(stack, CGAffineTransformMakeTranslation(0, -offset));
+    // 名称文案显示满 3 秒后自动隐藏，切换视频或展开底栏时重新显示。
+    DKTabBarCollapseApplyInfoVisibility(stack);
 }
 
 // 按元素基类 / 协议分昵称、文案与发布信息组。

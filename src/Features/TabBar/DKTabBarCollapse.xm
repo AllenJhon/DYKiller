@@ -6,7 +6,11 @@
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DKUtils.h"
+#import "DKInfoAppearance.h"
+#import "DKProgressOffset.h"
+#import "DKRelatedBarOffset.h"
 #import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
 #import "DouyinHeaders.h"
 
 @interface _TtC5UIKit20_UITabBarPlatterView : UIView
@@ -102,7 +106,7 @@ void DKTabBarCollapseDetach(void) {
     [gPan.view removeGestureRecognizer:gPan];
 }
 
-#pragma mark - 闲置自动贴边
+#pragma mark - 闲置自动贴边与文案自动隐藏
 
 // 闲置档位：0 关闭 / 1 一秒 / 2 三秒 / 3 五秒；未写入时默认三秒（仍需先开启动态收缩底栏）。
 static NSTimeInterval DKAutoTuckDelay(void) {
@@ -120,6 +124,107 @@ static BOOL gDKCollapsed = NO;
 static BOOL gDKKeyboardVisible = NO;
 static NSTimer *gDKIdleTimer = nil;
 static NSTimeInterval gDKLastTouchReset = 0;
+
+#pragma mark - 名称文案显示 3 秒后自动隐藏
+
+// 名称、文案、底部相关栏目、进度条与图片指示器共用一个显隐计时：
+// 切换到新视频或手动展开底栏时显示，满 3 秒后淡出隐藏；普通触摸不重新显示。
+// 3 秒为固定值，不跟随闲置贴边档位。
+static const NSTimeInterval kDKInfoShowDuration = 3.0;
+static BOOL gDKInfoHidden = NO;
+static NSTimer *gDKInfoTimer = nil;
+static __weak AWEPlayInteractionViewController *gDKCurrentInteraction = nil;
+static __weak AWEPlayInteractionViewController *gDKLastShownInteraction = nil;
+static NSTimeInterval gDKLastShownTime = 0;
+
+static BOOL DKAutoTuckBlockedByOverlay(void);
+
+// 被自动隐藏的视图上保存隐藏前的 alpha 与 userInteractionEnabled；alpha 关联值存在即表示正被我们隐藏。
+static char kDKCollapseHideAlphaKey;
+static char kDKCollapseHideInteractionKey;
+
+static void DKCollapseFadeTo(UIView *view, CGFloat alpha) {
+    if (!view.window) {
+        view.alpha = alpha;
+        return;
+    }
+    [UIView animateWithDuration:0.3 delay:0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{ view.alpha = alpha; }
+                     completion:nil];
+}
+
+void DKTabBarCollapseRestoreHide(UIView *view) {
+    if (!view) return;
+    NSNumber *savedAlpha = objc_getAssociatedObject(view, &kDKCollapseHideAlphaKey);
+    if (!savedAlpha) return;
+    NSNumber *savedInteraction = objc_getAssociatedObject(view, &kDKCollapseHideInteractionKey);
+    objc_setAssociatedObject(view, &kDKCollapseHideAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(view, &kDKCollapseHideInteractionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    view.userInteractionEnabled = savedInteraction ? savedInteraction.boolValue : YES;
+    DKCollapseFadeTo(view, savedAlpha.doubleValue);
+}
+
+void DKTabBarCollapseApplyInfoVisibility(UIView *view) {
+    if (!view) return;
+    if (!gDKInfoHidden) {
+        DKTabBarCollapseRestoreHide(view);
+        return;
+    }
+    if (!objc_getAssociatedObject(view, &kDKCollapseHideAlphaKey)) {
+        objc_setAssociatedObject(view, &kDKCollapseHideAlphaKey, @(view.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(view, &kDKCollapseHideInteractionKey, @(view.userInteractionEnabled),
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        view.userInteractionEnabled = NO;
+        DKCollapseFadeTo(view, 0);
+    } else if (view.alpha > 0.01) {
+        // 刷视频复用或抖音重排时可能把 alpha 写回，隐藏期直接压住，避免闪现。
+        view.alpha = 0;
+        view.userInteractionEnabled = NO;
+    }
+}
+
+static void DKInfoRefreshAll(void) {
+    DKInfoAppearanceRefresh();
+    DKRelatedBarOffsetRefresh();
+    DKProgressOffsetRefreshAll();
+}
+
+static void DKInfoScheduleHide(void) {
+    [gDKInfoTimer invalidate];
+    gDKInfoTimer = [NSTimer scheduledTimerWithTimeInterval:kDKInfoShowDuration repeats:NO
+                                                       block:^(__unused NSTimer *timer) {
+        gDKInfoTimer = nil;
+        // 键盘弹起、评论/分享面板打开期间不隐藏：推迟一个完整 3 秒再检查，
+        // 面板关闭后最多再显示约 3 秒才隐藏。
+        if (DKAutoTuckBlockedByOverlay()
+            || (gDKCurrentInteraction && [gDKCurrentInteraction isCommentVCShowing])) {
+            DKInfoScheduleHide();
+            return;
+        }
+        gDKInfoHidden = YES;
+        DKInfoRefreshAll();
+    }];
+}
+
+// 显示名称文案并重新计 3 秒：切换视频、手动展开底栏时调用。
+static void DKInfoShowForDuration(void) {
+    gDKInfoHidden = NO;
+    DKInfoRefreshAll();
+    DKInfoScheduleHide();
+}
+
+// 新视频成为当前（交互控制器 isDisplaying 且非预加载）时重新显示并计时；
+// 同一控制器短时间内重复通知（评论返回等）只计一次，刷走再刷回则重新计。
+static void DKInfoNoteCurrentInteraction(AWEPlayInteractionViewController *controller) {
+    if (!controller.isDisplaying || controller.isPreload) return;
+    gDKCurrentInteraction = controller;
+    NSTimeInterval now = CACurrentMediaTime();
+    if (controller == gDKLastShownInteraction && now - gDKLastShownTime < 1.0) return;
+    gDKLastShownInteraction = controller;
+    gDKLastShownTime = now;
+    DKInfoShowForDuration();
+}
 
 static BOOL DKAutoTuckBarVisible(void) {
     UIView *bar = DKGlassBarHostCurrent().superview;
@@ -174,6 +279,8 @@ void DKTabBarCollapseStateDidChange(BOOL collapsed) {
         gDKIdleTimer = nil;
     } else {
         DKAutoTuckSchedule();
+        // 手动展开底栏时名称文案重新显示 3 秒，方便主动查看。
+        DKInfoShowForDuration();
     }
 }
 
@@ -222,7 +329,22 @@ void DKTabBarCollapseStateDidChange(BOOL collapsed) {
 
 %end
 
-// 旁听全部触摸给闲置计时续命，不拦截、不改动事件本身。
+// 切换视频信号：新一条的播放交互控制器变为正在显示且非预加载。
+%hook AWEPlayInteractionViewController
+
+- (void)setIsDisplaying:(BOOL)isDisplaying {
+    %orig;
+    if (isDisplaying) DKInfoNoteCurrentInteraction(self);
+}
+
+- (void)setIsPreload:(BOOL)isPreload {
+    %orig;
+    if (!isPreload) DKInfoNoteCurrentInteraction(self);
+}
+
+%end
+
+// 旁听全部触摸给闲置计时续命，不拦截、不改动事件本身；普通触摸不重新显示文案。
 %hook UIWindow
 
 - (void)sendEvent:(UIEvent *)event {
@@ -259,7 +381,8 @@ void DKTabBarCollapseStateDidChange(BOOL collapsed) {
         DKSettingsOnChange(item, ^{ DKAutoTuckSchedule(); });
         return DKSettingsWithInfo(item,
             @"底栏展开后闲置到设定秒数，自动收缩贴边为圆键；触摸、滑动或点圆键展开都会重新计时。"
-            @"键盘弹起、评论等面板打开或底栏被隐藏时不自动收缩。需开启「动态收缩底栏」，仅 iPhone 可用。");
+            @"键盘弹起、评论等面板打开或底栏被隐藏时不自动收缩。需开启「动态收缩底栏」，仅 iPhone 可用。"
+            @"名称、文案、底部相关栏目与进度条在每次切换视频时显示 3 秒后自动隐藏，展开底栏时也会重新显示 3 秒。");
     });
 
 
@@ -277,5 +400,7 @@ void DKTabBarCollapseStateDidChange(BOOL collapsed) {
                              queue:NSOperationQueue.mainQueue
                         usingBlock:^(__unused NSNotification *note) { DKAutoTuckSchedule(); }];
         DKAutoTuckSchedule();
+        // 首条视频同样显示 3 秒后隐藏；若切换信号先到会重新计时。
+        DKInfoScheduleHide();
     }
 }

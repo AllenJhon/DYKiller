@@ -8,6 +8,7 @@
 #import "DKKeys.h"
 #import "DKUtils.h"
 #import "DouyinHeaders.h"
+#import "DKTabBarCollapse.h"
 #import <objc/runtime.h>
 
 static NSHashTable<UIView *> *gDKRelatedBarStacks;
@@ -22,17 +23,20 @@ void DKRelatedBarOffsetApplyStack(UIView *stack) {
             DKAdjustTransform(stack, CGAffineTransformIdentity);
             objc_setAssociatedObject(stack, &kDKRelatedBarOffsetOwnedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        DKTabBarCollapseRestoreHide(stack);
         return;
     }
     if (!gDKRelatedBarStacks) gDKRelatedBarStacks = [NSHashTable weakObjectsHashTable];
     [gDKRelatedBarStacks addObject:stack];
+    // 底部相关栏目随名称文案一起显示 3 秒后自动隐藏。
+    DKTabBarCollapseApplyInfoVisibility(stack);
     CGFloat offset = DKAdjustValue(DKKeyRelatedBarOffset);
     if (offset == 0 && !owned) return;
     DKAdjustTransform(stack, CGAffineTransformMakeTranslation(0, -offset));
     objc_setAssociatedObject(stack, &kDKRelatedBarOffsetOwnedKey, offset != 0 ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-static void DKRelatedBarOffsetRefresh(void) {
+void DKRelatedBarOffsetRefresh(void) {
     for (UIView *stack in gDKRelatedBarStacks.allObjects) DKRelatedBarOffsetApplyStack(stack);
 }
 
