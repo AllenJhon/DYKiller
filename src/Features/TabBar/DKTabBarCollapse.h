@@ -34,6 +34,10 @@ void DKTabBarCollapseApplyInfoVisibility(UIView *view);
 /// 无条件恢复被自动隐藏的元素（元素不再属于隐藏范围时调用）；未被隐藏时无副作用。
 void DKTabBarCollapseRestoreHide(UIView *view);
 
+/// 报告某条视频的交互控制器成为当前（正在显示且非预加载）：名称文案重新显示并计 3 秒。
+/// 同一控制器重复报告不重置计时，直到它停止显示后再次成为当前才重新计。
+void DKTabBarCollapseNoteCurrentInteraction(UIViewController *controller);
+
 #ifdef __cplusplus
 }
 #endif

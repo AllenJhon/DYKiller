@@ -19,11 +19,17 @@ void DKRelatedBarOffsetApplyStack(UIView *stack) {
     BOOL target = controller && controller.bottomContainerView == stack && !DKPlaybackOverlayIsPureControl(stack);
     BOOL owned = objc_getAssociatedObject(stack, &kDKRelatedBarOffsetOwnedKey) != nil;
     if (!target) {
+        // 本入口对每个元素栈都会调用（含名称文案栈）：只有曾经是底部相关栏目的栈
+        // 才恢复自动隐藏，否则会把名称文案栈刚施加的隐藏立刻恢复掉。
+        BOOL wasRelatedBar = owned || [gDKRelatedBarStacks containsObject:stack];
         if (owned) {
             DKAdjustTransform(stack, CGAffineTransformIdentity);
             objc_setAssociatedObject(stack, &kDKRelatedBarOffsetOwnedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        DKTabBarCollapseRestoreHide(stack);
+        if (wasRelatedBar) {
+            [gDKRelatedBarStacks removeObject:stack];
+            DKTabBarCollapseRestoreHide(stack);
+        }
         return;
     }
     if (!gDKRelatedBarStacks) gDKRelatedBarStacks = [NSHashTable weakObjectsHashTable];
