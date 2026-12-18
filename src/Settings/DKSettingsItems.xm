@@ -185,11 +185,16 @@ BOOL DKSettingsShowValue(AWESettingItemModel *item, NSNumber *lockedValue) {
 
 #pragma mark - 开关
 
-AWESettingItemModel *DKMakeSwitch(NSString *key, NSString *title, NSString *detail) {
+AWESettingItemModel *DKMakeSwitchWithDefault(NSString *key, NSString *title, NSString *detail, BOOL defaultOn) {
     // cellType 6：开关行。detail 不写进项里，卡片样式下它会显示成副标题。
     AWESettingItemModel *item = DKSettingsWithInfo(DKMakeItem(key, title, kDKSettingsCellSwitch), detail);
-    item.isSwitchOn = [NSUserDefaults.standardUserDefaults boolForKey:key];
-    DKSettingsWithValues(item, @[ [DKSettingsValue boolWithKey:key] ], nil);
+    NSNumber *stored = [NSUserDefaults.standardUserDefaults objectForKey:key];
+    item.isSwitchOn = [stored isKindOfClass:NSNumber.class] ? stored.boolValue : defaultOn;
+    DKSettingsWithValues(item, @[ [DKSettingsValue boolWithKey:key] ],
+        ^NSString *(NSArray *values, __unused BOOL brief) {
+            BOOL on = values[0] == NSNull.null ? defaultOn : [values[0] boolValue];
+            return on ? @"开" : @"关";
+        });
 
     __weak AWESettingItemModel *weakItem = item;
     item.switchChangedBlock = ^{
@@ -202,6 +207,10 @@ AWESettingItemModel *DKMakeSwitch(NSString *key, NSString *title, NSString *deta
         DKRunOnChange(it);
     };
     return item;
+}
+
+AWESettingItemModel *DKMakeSwitch(NSString *key, NSString *title, NSString *detail) {
+    return DKMakeSwitchWithDefault(key, title, detail, NO);
 }
 
 AWESettingItemModel *DKMakeSwitchConfirmingOn(NSString *key, NSString *title, NSString *detail,

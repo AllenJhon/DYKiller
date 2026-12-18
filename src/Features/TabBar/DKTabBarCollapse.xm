@@ -131,6 +131,12 @@ static NSTimeInterval gDKLastTouchReset = 0;
 // 切换到新视频或手动展开底栏时显示，满 3 秒后淡出隐藏；普通触摸不重新显示。
 // 3 秒为固定值，不跟随闲置贴边档位。
 static const NSTimeInterval kDKInfoShowDuration = 3.0;
+
+// 「文案自动隐藏」开关：未写入时默认开，与设置项的默认显示一致。
+static BOOL DKInfoAutoHideEnabled(void) {
+    NSNumber *stored = [NSUserDefaults.standardUserDefaults objectForKey:DKKeyGlassTabBarInfoAutoHide];
+    return [stored isKindOfClass:NSNumber.class] ? stored.boolValue : YES;
+}
 static BOOL gDKInfoHidden = NO;
 static NSTimer *gDKInfoTimer = nil;
 static __weak AWEPlayInteractionViewController *gDKCurrentInteraction = nil;
@@ -167,7 +173,7 @@ void DKTabBarCollapseRestoreHide(UIView *view) {
 
 void DKTabBarCollapseApplyInfoVisibility(UIView *view) {
     if (!view) return;
-    if (!gDKInfoHidden) {
+    if (!gDKInfoHidden || !DKInfoAutoHideEnabled()) {
         DKTabBarCollapseRestoreHide(view);
         return;
     }
@@ -192,9 +198,12 @@ static void DKInfoRefreshAll(void) {
 
 static void DKInfoScheduleHide(void) {
     [gDKInfoTimer invalidate];
+    gDKInfoTimer = nil;
+    if (!DKInfoAutoHideEnabled()) return;
     gDKInfoTimer = [NSTimer scheduledTimerWithTimeInterval:kDKInfoShowDuration repeats:NO
                                                        block:^(__unused NSTimer *timer) {
         gDKInfoTimer = nil;
+        if (!DKInfoAutoHideEnabled()) return;
         // 键盘弹起、评论/分享面板打开期间不隐藏：推迟一个完整 3 秒再检查，
         // 面板关闭后最多再显示约 3 秒才隐藏。
         if (DKAutoTuckBlockedByOverlay()
@@ -207,11 +216,23 @@ static void DKInfoScheduleHide(void) {
     }];
 }
 
-// 显示名称文案并重新计 3 秒：切换视频、手动展开底栏时调用。
+// 显示名称文案并重新计 3 秒：切换视频、手动展开底栏时调用。开关关时只恢复显示，不计时。
 static void DKInfoShowForDuration(void) {
     gDKInfoHidden = NO;
     DKInfoRefreshAll();
     DKInfoScheduleHide();
+}
+
+// 开关变化：关时立即恢复显示并取消计时；重新打开时先显示，满 3 秒后隐藏。
+static void DKInfoAutoHideSettingChanged(void) {
+    if (DKInfoAutoHideEnabled()) {
+        DKInfoShowForDuration();
+    } else {
+        [gDKInfoTimer invalidate];
+        gDKInfoTimer = nil;
+        gDKInfoHidden = NO;
+        DKInfoRefreshAll();
+    }
 }
 
 // 新视频成为当前（交互控制器 isDisplaying 且非预加载）时重新显示并计时；
@@ -381,8 +402,16 @@ void DKTabBarCollapseStateDidChange(BOOL collapsed) {
         DKSettingsOnChange(item, ^{ DKAutoTuckSchedule(); });
         return DKSettingsWithInfo(item,
             @"底栏展开后闲置到设定秒数，自动收缩贴边为圆键；触摸、滑动或点圆键展开都会重新计时。"
-            @"键盘弹起、评论等面板打开或底栏被隐藏时不自动收缩。需开启「动态收缩底栏」，仅 iPhone 可用。"
-            @"名称、文案、底部相关栏目与进度条在每次切换视频时显示 3 秒后自动隐藏，展开底栏时也会重新显示 3 秒。");
+            @"键盘弹起、评论等面板打开或底栏被隐藏时不自动收缩。需开启「动态收缩底栏」，仅 iPhone 可用。");
+    });
+
+    DKSettingsRegister(DKKeyGlassTabBarInfoAutoHide, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitchWithDefault(DKKeyGlassTabBarInfoAutoHide, @"文案自动隐藏",
+            @"切换视频时名称、文案、进度条显示 3 秒后自动隐藏。", YES);
+        DKSettingsOnChange(item, ^{ DKInfoAutoHideSettingChanged(); });
+        return DKSettingsWithInfo(item,
+            @"每次切换视频时，名称、文案、底部相关栏目、进度条与图片指示器先显示 3 秒，然后自动隐藏；"
+            @"展开底栏时也会重新显示 3 秒。键盘弹起、评论等面板打开期间不隐藏。关闭后这些元素不再自动隐藏。仅 iPhone 可用。");
     });
 
 

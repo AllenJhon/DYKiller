@@ -82,6 +82,9 @@ void DKSettingsSetItemEnabled(AWESettingItemModel *item, BOOL enabled);
 /// 开关项（identifier 即 NSUserDefaults 键）。detail 作为 ⓘ 说明，行内不显示。
 AWESettingItemModel *DKMakeSwitch(NSString *key, NSString *title, NSString *detail);
 
+/// 开关项：同 DKMakeSwitch，未写入过时按 defaultOn 显示；功能读取时须按同一默认处理未写入。
+AWESettingItemModel *DKMakeSwitchWithDefault(NSString *key, NSString *title, NSString *detail, BOOL defaultOn);
+
 /// 打开前须确认的开关：用户打开时先交给 confirm，confirm 调用 commit 才写入并触发 onChange；
 /// 不调用即保持关闭。关闭不经确认。
 AWESettingItemModel *DKMakeSwitchConfirmingOn(NSString *key, NSString *title, NSString *detail,
