@@ -182,7 +182,7 @@ static void DKInfoApplyRows(UIStackView *stack, CGFloat offset) {
                       ^CGFloat(UIView *row) { return DKInfoScale(DKInfoKindOfRowInStack(stack, row)); },
                       ^CGFloat(UIView *row) { return DKInfoRowContentBottom(row); });
     DKAdjustTransform(stack, CGAffineTransformMakeTranslation(0, -offset));
-    // 名称文案显示满 3 秒后自动隐藏，切换视频或展开底栏时重新显示。
+    // 名称文案显示满设定秒数后自动隐藏，切换视频或展开底栏时重新显示。
     DKTabBarCollapseApplyInfoVisibility(stack);
 }
 

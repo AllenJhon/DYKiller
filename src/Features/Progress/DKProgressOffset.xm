@@ -82,7 +82,7 @@ void DKProgressOffsetLayoutContainer(UIView *container) {
     if (!DKProgressOffsetSliderIn(container)) return;
     if (!gDKProgressOffsetContainers) gDKProgressOffsetContainers = [NSHashTable weakObjectsHashTable];
     [gDKProgressOffsetContainers addObject:container];
-    // 进度条随名称文案一起显示 3 秒后自动隐藏。
+    // 进度条随名称文案一起显示设定秒数后自动隐藏。
     DKTabBarCollapseApplyInfoVisibility(container);
     CGFloat base = 0;
     if (DKProgressOffsetMeasureBar(container, &base)) DKProgressOffsetStoreBase(DKKeyProgressBaseBottom, base);
@@ -122,7 +122,7 @@ static BOOL DKStoryIndicatorMeasure(AWEStoryProgressContainerView *view, CGFloat
 
 static void DKStoryIndicatorApply(UIView *view) {
     DKAdjustTransform(view, CGAffineTransformMakeTranslation(0, -DKAdjustValue(DKKeyStoryIndicatorOffset)));
-    // 图片指示器随名称文案一起显示 3 秒后自动隐藏。
+    // 图片指示器随名称文案一起显示设定秒数后自动隐藏。
     DKTabBarCollapseApplyInfoVisibility(view);
 }
 

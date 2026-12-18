@@ -34,7 +34,7 @@ void DKRelatedBarOffsetApplyStack(UIView *stack) {
     }
     if (!gDKRelatedBarStacks) gDKRelatedBarStacks = [NSHashTable weakObjectsHashTable];
     [gDKRelatedBarStacks addObject:stack];
-    // 底部相关栏目随名称文案一起显示 3 秒后自动隐藏。
+    // 底部相关栏目随名称文案一起显示设定秒数后自动隐藏。
     DKTabBarCollapseApplyInfoVisibility(stack);
     CGFloat offset = DKAdjustValue(DKKeyRelatedBarOffset);
     if (offset == 0 && !owned) return;

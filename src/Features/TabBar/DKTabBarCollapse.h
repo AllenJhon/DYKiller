@@ -23,7 +23,7 @@ DKTabBarCollapseSide DKTabBarCollapseCurrentSide(void);
 void DKTabBarCollapseAttach(UIView *view);
 void DKTabBarCollapseDetach(void);
 
-/// 收缩状态变化时由玻璃底栏通知：驱动闲置自动贴边计时；手动展开时名称文案重新显示 3 秒。
+/// 收缩状态变化时由玻璃底栏通知：驱动闲置自动贴边计时；手动展开时名称文案重新显示设定秒数。
 void DKTabBarCollapseStateDidChange(BOOL collapsed);
 
 /// 按当前文案显隐计时处理一个底部元素：显示期恢复，隐藏期淡出隐藏。
