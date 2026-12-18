@@ -363,6 +363,8 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
             DKRow(DKKeyGlassTabBarCollapseHideDot, @"ic_bellslash_outlined"),
             DKRow(DKKeyGlassTabBarAutoTuck, @"ic_clock_outlined_20"),
             DKRow(DKKeyGlassTabBarInfoAutoHideDuration, @"ic_eyeslash_outlined_20"),
+            DKRow(DKKeyGlassTabBarInfoSinkHeight, @"ic_doublearrowup_outlined_20"),
+            DKRow(DKKeyGlassTabBarInfoShiftX, @"ic_doublearrowup_outlined_20"),
             DKRow(DKKeyGlassTabBarPadPosition, @"ic_squaresplit_outlined_20"),
         ]),
         DKSection(@"音频可视化", @[
@@ -659,6 +661,8 @@ NSArray<NSString *> *DKSettingsLayoutRequires(NSString *key) {
             DKKeyGlassTabBarCollapse:    @[ DKKeyGlassTabBar ],
             DKKeyGlassTabBarCollapseHideDot: @[ DKKeyGlassTabBarCollapse ],
             DKKeyGlassTabBarAutoTuck:    @[ DKKeyGlassTabBarCollapse ],
+            DKKeyGlassTabBarInfoSinkHeight: @[ DKKeyGlassTabBarCollapse ],
+            DKKeyGlassTabBarInfoShiftX: @[ DKKeyGlassTabBarCollapse ],
             DKKeyAudioVizStyle:          @[ DKKeyAudioVizPosition ],
             DKKeyInnerNotiCorner:        @[ DKKeyInnerNotiGlass ],
             DKKeyChatTopCustomPage:      @[ DKKeyChatInputGlass ],

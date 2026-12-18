@@ -23,8 +23,15 @@ DKTabBarCollapseSide DKTabBarCollapseCurrentSide(void);
 void DKTabBarCollapseAttach(UIView *view);
 void DKTabBarCollapseDetach(void);
 
-/// 收缩状态变化时由玻璃底栏通知：驱动闲置自动贴边计时；手动展开时名称文案重新显示设定秒数。
+/// 收缩状态变化时由玻璃底栏通知：驱动闲置自动贴边计时与文案下沉；手动展开时名称文案重新显示设定秒数。
 void DKTabBarCollapseStateDidChange(BOOL collapsed);
+
+/// 当前文案下沉量（pt，正数向下）：底栏贴边收缩时动画到「文案下沉高度」滑条值，展开时回到 0。
+/// 昵称文案、底部相关栏目、进度条与图片指示器的上移计算统一减去它，保持彼此相对位置。
+CGFloat DKTabBarCollapseSinkAmount(void);
+
+/// 当前文案左右移动量（pt，正数向右）：底栏贴边收缩时动画到「文案左右位置」滑条值，展开时回到 0。
+CGFloat DKTabBarCollapseShiftXAmount(void);
 
 /// 按当前文案显隐计时处理一个底部元素：显示期恢复，隐藏期淡出隐藏。
 /// 只动 alpha 与 userInteractionEnabled，不碰 hidden；抖音本来隐藏（alpha 为 0 或 hidden）的元素恢复后仍保持原样。

@@ -133,7 +133,8 @@ static CGFloat DKInfoScale(DKInfoRowKind kind) {
 
 // 视频时长显示在进度条上方时先让出它要的高度，设置的上移量（可为负）叠加在让位之上。
 static CGFloat DKInfoOffset(AWEElementStackView *stack) {
-    return DKAdjustValue(DKKeyInfoOffset) + DKProgressTimeLift(stack);
+    // 底栏贴边收缩时整栈（昵称、文案、时间、归属地）按「文案下沉高度」下沉，展开时下沉量回到 0。
+    return DKAdjustValue(DKKeyInfoOffset) + DKProgressTimeLift(stack) - DKTabBarCollapseSinkAmount();
 }
 
 #pragma mark - 内容底边
@@ -169,7 +170,7 @@ static CGFloat DKInfoRowContentBottom(UIView *row) {
 #pragma mark - 应用
 
 // 逐行挂透明 mask，贴左缘锚内容底边缩放，整栈 transform 上移。
-static void DKInfoApplyRows(UIStackView *stack, CGFloat offset) {
+static void DKInfoApplyRows(UIStackView *stack, CGFloat offset, CGFloat shiftX) {
     if (!gDKInfoStacks) gDKInfoStacks = [NSHashTable weakObjectsHashTable];
     [gDKInfoStacks addObject:stack];
 
@@ -181,7 +182,7 @@ static void DKInfoApplyRows(UIStackView *stack, CGFloat offset) {
     DKAdjustStackRows(stack, DKStackEdgeLeft,
                       ^CGFloat(UIView *row) { return DKInfoScale(DKInfoKindOfRowInStack(stack, row)); },
                       ^CGFloat(UIView *row) { return DKInfoRowContentBottom(row); });
-    DKAdjustTransform(stack, CGAffineTransformMakeTranslation(0, -offset));
+    DKAdjustTransform(stack, CGAffineTransformMakeTranslation(shiftX, -offset));
     // 名称文案显示满设定秒数后自动隐藏，切换视频或展开底栏时重新显示。
     DKTabBarCollapseApplyInfoVisibility(stack);
 }
@@ -189,13 +190,13 @@ static void DKInfoApplyRows(UIStackView *stack, CGFloat offset) {
 // 按元素基类 / 协议分昵称、文案与发布信息组。
 void DKInfoAppearanceApplyStack(AWEElementStackView *stack) {
     if (!DKInfoIsLeftStack(stack)) return;
-    DKInfoApplyRows(stack, DKInfoOffset(stack));
+    DKInfoApplyRows(stack, DKInfoOffset(stack), DKTabBarCollapseShiftXAmount());
 }
 
 // 直播预览没有进度条，上移量只取设置值。
 void DKInfoAppearanceApplyLiveStack(UIStackView *stack) {
     if (!DKInfoIsLiveColumn(stack)) return;
-    DKInfoApplyRows(stack, DKAdjustValue(DKKeyInfoOffset));
+    DKInfoApplyRows(stack, DKAdjustValue(DKKeyInfoOffset), 0);
 }
 
 void DKInfoAppearanceRefresh(void) {

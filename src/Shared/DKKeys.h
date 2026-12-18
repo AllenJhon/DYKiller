@@ -94,6 +94,10 @@ static NSString *const DKKeyGlassTabBarAutoTuck = @"DYKillerGlassTabBarAutoTuck"
 static NSString *const DKKeyGlassTabBarInfoAutoHideDuration = @"DYKillerGlassTabBarInfoAutoHideDuration";
 // 旧版文案自动隐藏开关 key，仅用于迁移读取：写入关对应关闭，开或未写入对应三秒。
 static NSString *const DKKeyGlassTabBarInfoAutoHide = @"DYKillerGlassTabBarInfoAutoHide";
+// 文案下沉高度（滑条，0–100 pt，默认 0）：底栏贴边收缩时昵称文案、相关栏目与进度条一起下沉的距离。
+static NSString *const DKKeyGlassTabBarInfoSinkHeight = @"DYKillerGlassTabBarInfoSinkHeight";
+// 文案左右位置（滑条，-60–60 pt，默认 0）：底栏贴边收缩时同一簇元素左右移动的距离，正数向右、负数向左。
+static NSString *const DKKeyGlassTabBarInfoShiftX = @"DYKillerGlassTabBarInfoShiftX";
 // 悬浮玻璃底栏尺寸（百分比，100 为抖音默认效果）：胶囊等比缩放、胶囊长度、拍摄圆键直径，三者都以底边为锚。
 // 常规范围由 DKAdjustRange 登记，开启「扩展所有缩放与位移」后放宽。
 static NSString *const DKKeyGlassTabBarCapsuleHeight = @"DYKillerGlassTabBarCapsuleHeight";

@@ -36,10 +36,13 @@ void DKRelatedBarOffsetApplyStack(UIView *stack) {
     [gDKRelatedBarStacks addObject:stack];
     // 底部相关栏目随名称文案一起显示设定秒数后自动隐藏。
     DKTabBarCollapseApplyInfoVisibility(stack);
-    CGFloat offset = DKAdjustValue(DKKeyRelatedBarOffset);
-    if (offset == 0 && !owned) return;
-    DKAdjustTransform(stack, CGAffineTransformMakeTranslation(0, -offset));
-    objc_setAssociatedObject(stack, &kDKRelatedBarOffsetOwnedKey, offset != 0 ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // 底部相关栏目与名称文案同步下沉，保持相对间距不重叠。
+    CGFloat offset = DKAdjustValue(DKKeyRelatedBarOffset) - DKTabBarCollapseSinkAmount();
+    CGFloat shiftX = DKTabBarCollapseShiftXAmount();
+    if (offset == 0 && shiftX == 0 && !owned) return;
+    DKAdjustTransform(stack, CGAffineTransformMakeTranslation(shiftX, -offset));
+    objc_setAssociatedObject(stack, &kDKRelatedBarOffsetOwnedKey,
+                             (offset != 0 || shiftX != 0) ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 void DKRelatedBarOffsetRefresh(void) {

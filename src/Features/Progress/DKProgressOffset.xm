@@ -82,6 +82,8 @@ void DKProgressOffsetLayoutContainer(UIView *container) {
     if (!DKProgressOffsetSliderIn(container)) return;
     if (!gDKProgressOffsetContainers) gDKProgressOffsetContainers = [NSHashTable weakObjectsHashTable];
     [gDKProgressOffsetContainers addObject:container];
+    // 进度条左右位置与名称文案同步（纵向仍由 posAdjustY 施加）。
+    DKAdjustTransform(container, CGAffineTransformMakeTranslation(DKTabBarCollapseShiftXAmount(), 0));
     // 进度条随名称文案一起显示设定秒数后自动隐藏。
     DKTabBarCollapseApplyInfoVisibility(container);
     CGFloat base = 0;
@@ -90,6 +92,7 @@ void DKProgressOffsetLayoutContainer(UIView *container) {
 
 static void DKProgressOffsetRefresh(void) {
     for (UIView *container in gDKProgressOffsetContainers.allObjects) {
+        DKAdjustTransform(container, CGAffineTransformMakeTranslation(DKTabBarCollapseShiftXAmount(), 0));
         DKTabBarCollapseApplyInfoVisibility(container);
         AWEDProgressStateChangeContainer *state =
             DKProgressOffsetStateOf(DKProgressOffsetCore(DKProgressOffsetSliderIn(container)));
@@ -121,7 +124,9 @@ static BOOL DKStoryIndicatorMeasure(AWEStoryProgressContainerView *view, CGFloat
 }
 
 static void DKStoryIndicatorApply(UIView *view) {
-    DKAdjustTransform(view, CGAffineTransformMakeTranslation(0, -DKAdjustValue(DKKeyStoryIndicatorOffset)));
+    // 图片指示器与进度条同步下沉，保持相对间距。
+    CGFloat offset = DKAdjustValue(DKKeyStoryIndicatorOffset) - DKTabBarCollapseSinkAmount();
+    DKAdjustTransform(view, CGAffineTransformMakeTranslation(DKTabBarCollapseShiftXAmount(), -offset));
     // 图片指示器随名称文案一起显示设定秒数后自动隐藏。
     DKTabBarCollapseApplyInfoVisibility(view);
 }
@@ -232,7 +237,7 @@ NSString *DKProgressOffsetStatus(void) {
 
 - (double)posAdjustY {
     // 在布局策略这一处施加：拖动区与时长读数都读它的结果，随之自动跟随；施加量记到 edc 供测量时扣回。
-    CGFloat offset = DKAdjustValue(DKKeyProgressOffset);
+    CGFloat offset = DKAdjustValue(DKKeyProgressOffset) - DKTabBarCollapseSinkAmount();
     AWEArchEventDataController *edc = [self respondsToSelector:@selector(edc)] ? [self edc] : nil;
     if (edc) objc_setAssociatedObject(edc, DKProgressOffsetAppliedKey, @(offset), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return %orig + offset;

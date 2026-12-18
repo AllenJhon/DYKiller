@@ -125,6 +125,84 @@ static BOOL gDKKeyboardVisible = NO;
 static NSTimer *gDKIdleTimer = nil;
 static NSTimeInterval gDKLastTouchReset = 0;
 
+#pragma mark - 贴边后文案下沉
+
+// 「文案下沉高度」滑条值（0–100 pt，默认 0 不下沉）；底栏贴边收缩时才生效。
+static CGFloat DKInfoSinkHeight(void) {
+    id value = [NSUserDefaults.standardUserDefaults objectForKey:DKKeyGlassTabBarInfoSinkHeight];
+    CGFloat height = [value isKindOfClass:NSNumber.class] ? [value doubleValue] : 0;
+    return MIN(100.0, MAX(0.0, height));
+}
+
+// 「文案左右位置」滑条值（-60–60 pt，默认 0，正数向右）；底栏贴边收缩时才生效。
+static CGFloat DKInfoShiftX(void) {
+    id value = [NSUserDefaults.standardUserDefaults objectForKey:DKKeyGlassTabBarInfoShiftX];
+    CGFloat shift = [value isKindOfClass:NSNumber.class] ? [value doubleValue] : 0;
+    return MIN(60.0, MAX(-60.0, shift));
+}
+
+// 下沉/左右量动画：当前值逐帧趋向目标，昵称文案、相关栏目、进度条与图片指示器统一施加，
+// 保持彼此相对位置；与文案自动隐藏的 alpha 显隐互不干扰。
+static CGFloat gDKSinkAmount = 0;
+static CGFloat gDKSinkTarget = 0;
+static CGFloat gDKShiftXAmount = 0;
+static CGFloat gDKShiftXTarget = 0;
+static CADisplayLink *gDKSinkLink = nil;
+
+CGFloat DKTabBarCollapseSinkAmount(void) {
+    return gDKSinkAmount;
+}
+
+CGFloat DKTabBarCollapseShiftXAmount(void) {
+    return gDKShiftXAmount;
+}
+
+static void DKCollapseSinkRefreshAll(void) {
+    DKInfoAppearanceRefresh();
+    DKRelatedBarOffsetRefresh();
+    DKProgressOffsetRefreshAll();
+}
+
+@interface DKTabBarSinkAnimator : NSObject
+@end
+
+@implementation DKTabBarSinkAnimator
+- (void)step:(CADisplayLink *)link {
+    CGFloat diffY = gDKSinkTarget - gDKSinkAmount;
+    CGFloat diffX = gDKShiftXTarget - gDKShiftXAmount;
+    if (fabs(diffY) < 0.5 && fabs(diffX) < 0.5) {
+        gDKSinkAmount = gDKSinkTarget;
+        gDKShiftXAmount = gDKShiftXTarget;
+        [link invalidate];
+        if (gDKSinkLink == link) gDKSinkLink = nil;
+    } else {
+        // 与系统底栏形变接近的节奏：约 0.35 秒到位。
+        gDKSinkAmount += diffY * 0.22;
+        gDKShiftXAmount += diffX * 0.22;
+    }
+    DKCollapseSinkRefreshAll();
+}
+@end
+
+static DKTabBarSinkAnimator *gDKSinkAnimator = nil;
+
+// 贴边/展开或滑条改动时调用：目标为贴边时的滑条值、展开时 0，动画过渡并刷新底部元素。
+static void DKCollapseSinkAnimateToTarget(void) {
+    gDKSinkTarget = gDKCollapsed ? DKInfoSinkHeight() : 0;
+    gDKShiftXTarget = gDKCollapsed ? DKInfoShiftX() : 0;
+    if (fabs(gDKSinkTarget - gDKSinkAmount) < 0.5 && fabs(gDKShiftXTarget - gDKShiftXAmount) < 0.5) {
+        gDKSinkAmount = gDKSinkTarget;
+        gDKShiftXAmount = gDKShiftXTarget;
+        DKCollapseSinkRefreshAll();
+        return;
+    }
+    if (!gDKSinkAnimator) gDKSinkAnimator = [[DKTabBarSinkAnimator alloc] init];
+    if (!gDKSinkLink) {
+        gDKSinkLink = [CADisplayLink displayLinkWithTarget:gDKSinkAnimator selector:@selector(step:)];
+        [gDKSinkLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    }
+}
+
 #pragma mark - 名称文案显示设定秒数后自动隐藏
 
 // 名称、文案、底部相关栏目、进度条与图片指示器共用一个显隐计时：
@@ -313,9 +391,12 @@ void DKTabBarCollapseStateDidChange(BOOL collapsed) {
     if (collapsed) {
         [gDKIdleTimer invalidate];
         gDKIdleTimer = nil;
+        // 贴边时昵称文案、相关栏目与进度条按滑条高度下沉。
+        DKCollapseSinkAnimateToTarget();
     } else {
         DKAutoTuckSchedule();
-        // 手动展开底栏时名称文案重新显示设定秒数，方便主动查看。
+        // 展开时下沉量回到 0，名称文案重新显示设定秒数，方便主动查看。
+        DKCollapseSinkAnimateToTarget();
         DKInfoShowForDuration();
     }
 }
@@ -428,6 +509,24 @@ void DKTabBarCollapseStateDidChange(BOOL collapsed) {
         return DKSettingsWithInfo(item,
             @"每次切换视频时，名称、文案、底部相关栏目、进度条与图片指示器先显示设定秒数，然后自动隐藏；"
             @"展开底栏时也会重新显示设定秒数。键盘弹起、评论等面板打开期间不隐藏。选关闭后这些元素不再自动隐藏。仅 iPhone 可用。");
+    });
+
+    DKSettingsRegister(DKKeyGlassTabBarInfoSinkHeight, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeUnitSlider(DKKeyGlassTabBarInfoSinkHeight, @"文案下沉高度",
+            @"下沉：0 pt 为不下沉。", 0, 100, 0, @" pt",
+            ^(__unused NSInteger value) { DKCollapseSinkAnimateToTarget(); });
+        return DKSettingsWithInfo(item,
+            @"底栏贴边收缩时，昵称、文案、时间、归属地、底部相关栏目与进度条一起向下沉设定高度；"
+            @"底栏展开时恢复原位。0 为不下沉。需开启「动态收缩底栏」，仅 iPhone 可用。");
+    });
+
+    DKSettingsRegister(DKKeyGlassTabBarInfoShiftX, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeUnitSlider(DKKeyGlassTabBarInfoShiftX, @"文案左右位置",
+            @"左右：0 pt 为原位，正数向右、负数向左。", -60, 60, 0, @" pt",
+            ^(__unused NSInteger value) { DKCollapseSinkAnimateToTarget(); });
+        return DKSettingsWithInfo(item,
+            @"底栏贴边收缩时，昵称、文案、时间、归属地、底部相关栏目与进度条一起左右移动设定距离；"
+            @"底栏展开时恢复原位。0 为原位。需开启「动态收缩底栏」，仅 iPhone 可用。");
     });
 
 

@@ -32,7 +32,9 @@ static BOOL DKKeyPhoneLocked(NSString *key) {
     return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad
         && ([key isEqualToString:DKKeyGlassTabBarCollapse]
             || [key isEqualToString:DKKeyGlassTabBarAutoTuck]
-            || [key isEqualToString:DKKeyGlassTabBarInfoAutoHideDuration]);
+            || [key isEqualToString:DKKeyGlassTabBarInfoAutoHideDuration]
+            || [key isEqualToString:DKKeyGlassTabBarInfoSinkHeight]
+            || [key isEqualToString:DKKeyGlassTabBarInfoShiftX]);
 }
 
 static BOOL DKKeyLocked(NSString *key, NSUInteger depth);
