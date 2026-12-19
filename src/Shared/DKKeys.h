@@ -90,7 +90,7 @@ static NSString *const DKKeyGlassTabBarCollapse = @"DYKillerGlassTabBarCollapse"
 static NSString *const DKKeyGlassTabBarCollapseHideDot = @"DYKillerGlassTabBarCollapseHideDot";
 // 闲置自动贴边（单选）：0 关闭 / 1 一秒 / 2 三秒 / 3 五秒；需动态收缩底栏开启，仅 iPhone 生效。
 static NSString *const DKKeyGlassTabBarAutoTuck = @"DYKillerGlassTabBarAutoTuck";
-// 文案自动隐藏（单选）：0 关闭 / 1 一秒 / 2 三秒 / 3 五秒；未写入时默认三秒，仅 iPhone 生效。
+// 文案自动隐藏（单选）：0 关闭（永久隐藏、不再出现）/ 1 一秒 / 2 三秒 / 3 五秒；未写入时默认三秒，仅 iPhone 生效。
 static NSString *const DKKeyGlassTabBarInfoAutoHideDuration = @"DYKillerGlassTabBarInfoAutoHideDuration";
 // 旧版文案自动隐藏开关 key，仅用于迁移读取：写入关对应关闭，开或未写入对应三秒。
 static NSString *const DKKeyGlassTabBarInfoAutoHide = @"DYKillerGlassTabBarInfoAutoHide";

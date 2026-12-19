@@ -207,7 +207,9 @@ static void DKCollapseSinkAnimateToTarget(void) {
 
 // 名称、文案、底部相关栏目、进度条与图片指示器共用一个显隐计时：
 // 切换到新视频或手动展开底栏时显示，满设定秒数后淡出隐藏；普通触摸不重新显示。
-// 档位与闲置贴边相同：0 关闭 / 1 一秒 / 2 三秒 / 3 五秒，默认三秒，不跟随闲置贴边档位。
+// 档位：0 关闭 / 1 一秒 / 2 三秒 / 3 五秒，默认三秒，不跟随闲置贴边档位。
+// 「关闭」不是一直显示，而是把这组元素永久隐藏、完全不出现（切视频也不闪现）；
+// 切回任一秒数档后恢复显示并重新计时。
 // 迁移：新 key 未写入时看旧开关 key，旧开关写入关对应关闭，开或未写入对应三秒。
 static NSInteger DKInfoAutoHideChoice(void) {
     NSNumber *stored = [NSUserDefaults.standardUserDefaults objectForKey:DKKeyGlassTabBarInfoAutoHideDuration];
@@ -228,6 +230,11 @@ static NSTimeInterval DKInfoAutoHideDelay(void) {
 
 static BOOL DKInfoAutoHideEnabled(void) {
     return DKInfoAutoHideDelay() > 0;
+}
+
+// 「关闭」档 = 永久隐藏：这组元素完全不出现，切换视频、展开底栏都不重新显示。
+static BOOL DKInfoPermanentlyHidden(void) {
+    return DKInfoAutoHideChoice() == 0;
 }
 static BOOL gDKInfoHidden = NO;
 static NSTimer *gDKInfoTimer = nil;
@@ -265,7 +272,8 @@ void DKTabBarCollapseRestoreHide(UIView *view) {
 
 void DKTabBarCollapseApplyInfoVisibility(UIView *view) {
     if (!view) return;
-    if (!gDKInfoHidden || !DKInfoAutoHideEnabled()) {
+    BOOL permanentlyHidden = DKInfoPermanentlyHidden();
+    if (!permanentlyHidden && (!gDKInfoHidden || !DKInfoAutoHideEnabled())) {
         DKTabBarCollapseRestoreHide(view);
         return;
     }
@@ -274,7 +282,13 @@ void DKTabBarCollapseApplyInfoVisibility(UIView *view) {
         objc_setAssociatedObject(view, &kDKCollapseHideInteractionKey, @(view.userInteractionEnabled),
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         view.userInteractionEnabled = NO;
-        DKCollapseFadeTo(view, 0);
+        // 永久隐藏直接压到 0 不淡出：新视频的视图首次布局就被拦住，不闪现；
+        // 定时隐藏保留淡出效果。
+        if (permanentlyHidden) {
+            view.alpha = 0;
+        } else {
+            DKCollapseFadeTo(view, 0);
+        }
     } else if (view.alpha > 0.01) {
         // 刷视频复用或抖音重排时可能把 alpha 写回，隐藏期直接压住，避免闪现。
         view.alpha = 0;
@@ -309,21 +323,29 @@ static void DKInfoScheduleHide(void) {
     }];
 }
 
-// 显示名称文案并按设定秒数重新计时：切换视频、手动展开底栏时调用。选关闭时只恢复显示，不计时。
+// 显示名称文案并按设定秒数重新计时：切换视频、手动展开底栏时调用。
+// 选「关闭」时不显示：保持永久隐藏，只刷新一遍把新视频的元素压住，不计时。
 static void DKInfoShowForDuration(void) {
+    if (DKInfoPermanentlyHidden()) {
+        [gDKInfoTimer invalidate];
+        gDKInfoTimer = nil;
+        gDKInfoHidden = YES;
+        DKInfoRefreshAll();
+        return;
+    }
     gDKInfoHidden = NO;
     DKInfoRefreshAll();
     DKInfoScheduleHide();
 }
 
-// 档位变化：选关闭时立即恢复显示并取消计时；选任一秒数时先显示，满设定秒数后隐藏。
+// 档位变化：选「关闭」时立即永久隐藏并取消计时；选任一秒数时先显示，满设定秒数后隐藏。
 static void DKInfoAutoHideSettingChanged(void) {
     if (DKInfoAutoHideEnabled()) {
         DKInfoShowForDuration();
     } else {
         [gDKInfoTimer invalidate];
         gDKInfoTimer = nil;
-        gDKInfoHidden = NO;
+        gDKInfoHidden = YES;
         DKInfoRefreshAll();
     }
 }
@@ -508,7 +530,7 @@ void DKTabBarCollapseStateDidChange(BOOL collapsed) {
         DKSettingsOnChange(item, ^{ DKInfoAutoHideSettingChanged(); });
         return DKSettingsWithInfo(item,
             @"每次切换视频时，名称、文案、底部相关栏目、进度条与图片指示器先显示设定秒数，然后自动隐藏；"
-            @"展开底栏时也会重新显示设定秒数。键盘弹起、评论等面板打开期间不隐藏。选关闭后这些元素不再自动隐藏。仅 iPhone 可用。");
+            @"展开底栏时也会重新显示设定秒数。键盘弹起、评论等面板打开期间不隐藏。选关闭后这些元素永久隐藏，不再出现。仅 iPhone 可用。");
     });
 
     DKSettingsRegister(DKKeyGlassTabBarInfoSinkHeight, ^AWESettingItemModel *{
@@ -545,6 +567,8 @@ void DKTabBarCollapseStateDidChange(BOOL collapsed) {
                         usingBlock:^(__unused NSNotification *note) { DKAutoTuckSchedule(); }];
         DKAutoTuckSchedule();
         // 首条视频同样显示设定秒数后隐藏；若切换信号先到会重新计时。
+        // 启动时已选「关闭」则从一开始就永久隐藏，首条视频也不闪现。
+        if (DKInfoPermanentlyHidden()) gDKInfoHidden = YES;
         DKInfoScheduleHide();
     }
 }
