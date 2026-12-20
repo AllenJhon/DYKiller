@@ -15,6 +15,9 @@ CGFloat DKTopBarAlphaFactor(void);
 /// 设置改变后立即刷新已见过的顶栏容器。
 void DKTopBarAlphaRefresh(void);
 
+/// 按文案自动隐藏的同一显隐状态刷新已见过的顶栏容器（顶栏跟文案同步隐藏/显示）。
+void DKTopBarInfoVisibilityRefresh(void);
+
 /// 顶栏容器与设置值的状态，一段多行文字，供探针输出。
 NSString *DKTopBarAlphaStatus(void);
 

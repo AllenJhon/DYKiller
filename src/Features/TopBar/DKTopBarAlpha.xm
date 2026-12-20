@@ -1,10 +1,12 @@
-// DKTopBarAlpha.xm — 首页顶栏整体透明度：用半透明 mask 淡出，不改 alpha 以保留 0% 时的点击命中。
+// DKTopBarAlpha.xm — 首页顶栏整体透明度与文案同步显隐：透明度用半透明 mask 淡出以保留 0% 时的点击命中；
+// 文案自动隐藏时顶栏容器整体 alpha 压到 0 并关点击，恢复时还原。
 
 #import "DKTopBarAlpha.h"
 #import "DouyinHeaders.h"
 #import "DKKeys.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
+#import "DKTabBarCollapse.h"
 
 static NSHashTable<UIView *> *gDKTopBars;
 
@@ -17,6 +19,14 @@ static void DKTopBarAlphaApply(UIView *container) {
     [gDKTopBars addObject:container];
     // mask 外扩容器尺寸，覆盖越出容器的槽位内层与红点。
     DKAdjustFade(container, DKTopBarAlphaFactor(), container.bounds.size);
+    // 顶栏跟文案同一套显隐：隐藏期新出现/复用的顶栏在布局时也被压住，不闪现。
+    DKTabBarCollapseApplyInfoVisibility(container);
+}
+
+void DKTopBarInfoVisibilityRefresh(void) {
+    for (UIView *container in gDKTopBars.allObjects) {
+        DKTabBarCollapseApplyInfoVisibility(container);
+    }
 }
 
 void DKTopBarAlphaRefresh(void) {

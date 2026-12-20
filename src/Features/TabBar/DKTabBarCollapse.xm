@@ -9,6 +9,7 @@
 #import "DKInfoAppearance.h"
 #import "DKProgressOffset.h"
 #import "DKRelatedBarOffset.h"
+#import "DKTopBarAlpha.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import "DouyinHeaders.h"
@@ -278,6 +279,11 @@ void DKTabBarCollapseRestoreHide(UIView *view) {
 
 void DKTabBarCollapseApplyInfoVisibility(UIView *view) {
     if (!view) return;
+    // 文案自动隐藏仅 iPhone 可用；不支持的设备不压任何元素（含顶栏），避免无设置入口却永久隐藏。
+    if (!DKCollapseSupported()) {
+        DKTabBarCollapseRestoreHide(view);
+        return;
+    }
     BOOL permanentlyHidden = DKInfoPermanentlyHidden();
     if (!permanentlyHidden && (!gDKInfoHidden || !DKInfoAutoHideEnabled())) {
         DKTabBarCollapseRestoreHide(view);
@@ -306,6 +312,8 @@ static void DKInfoRefreshAll(void) {
     DKInfoAppearanceRefresh();
     DKRelatedBarOffsetRefresh();
     DKProgressOffsetRefreshAll();
+    // 顶栏（频道栏/搜索等）跟文案同步隐藏/显示，共用同一状态与计时。
+    DKTopBarInfoVisibilityRefresh();
 }
 
 static void DKInfoScheduleHide(void) {
@@ -557,7 +565,7 @@ void DKTabBarCollapseStateDidChange(BOOL collapsed) {
             @[ @"关闭", @"1秒", @"3秒", @"5秒" ], DKInfoAutoHideChoice());
         DKSettingsOnChange(item, ^{ DKInfoAutoHideSettingChanged(); });
         return DKSettingsWithInfo(item,
-            @"每次切换视频时，名称、文案、底部相关栏目、进度条与图片指示器先显示设定秒数，然后自动隐藏；"
+            @"每次切换视频时，名称、文案、底部相关栏目、进度条、图片指示器与顶部频道栏先显示设定秒数，然后自动隐藏；"
             @"展开底栏时也会重新显示设定秒数。键盘弹起、评论等面板打开期间不隐藏。选关闭后这些元素永久隐藏，不再出现。仅 iPhone 可用。");
     });
 
