@@ -37,6 +37,8 @@ DKTabBarCollapseSide DKTabBarCollapseCurrentSide(void) {
 #pragma mark - 上下滑判定
 
 // 仅旁听触摸（不取消、不延迟），沿响应链向上识别可竖向滚动的 UIScrollView。
+static void DKInfoNoteSwipeDirection(BOOL swipeUp);
+
 @interface DKTabBarCollapsePanTarget : NSObject <UIGestureRecognizerDelegate>
 @end
 
@@ -55,9 +57,11 @@ DKTabBarCollapseSide DKTabBarCollapseCurrentSide(void) {
     if (ended) translation.y += [pan velocityInView:pan.view].y * kDKFlickProjection;
     if (translation.y <= -kDKCollapseDistance) {
         _fired = YES;
+        DKInfoNoteSwipeDirection(YES);
         DKGlassTabBarSetCollapsed(YES);
     } else if (translation.y >= kDKExpandDistance) {
         _fired = YES;
+        DKInfoNoteSwipeDirection(NO);
         DKGlassTabBarSetCollapsed(NO);
     }
 }
@@ -206,7 +210,7 @@ static void DKCollapseSinkAnimateToTarget(void) {
 #pragma mark - 名称文案显示设定秒数后自动隐藏
 
 // 名称、文案、底部相关栏目、进度条与图片指示器共用一个显隐计时：
-// 切换到新视频或手动展开底栏时显示，满设定秒数后淡出隐藏；普通触摸不重新显示。
+// 上滑切下一个时一直隐藏不出现；下滑回上一个或手动展开底栏时显示，满设定秒数后淡出隐藏；普通触摸不重新显示。
 // 档位：0 关闭 / 1 一秒 / 2 三秒 / 3 五秒，默认三秒，不跟随闲置贴边档位。
 // 「关闭」不是一直显示，而是把这组元素永久隐藏、完全不出现（切视频也不闪现）；
 // 切回任一秒数档后恢复显示并重新计时。
@@ -237,6 +241,8 @@ static BOOL DKInfoPermanentlyHidden(void) {
     return DKInfoAutoHideChoice() == 0;
 }
 static BOOL gDKInfoHidden = NO;
+// 最近一次滑动方向：上滑切下一个时文案一直隐藏；下滑回上一个时显示设定秒数。
+static BOOL gDKInfoSwipeUp = NO;
 static NSTimer *gDKInfoTimer = nil;
 static __weak AWEPlayInteractionViewController *gDKCurrentInteraction = nil;
 static __weak AWEPlayInteractionViewController *gDKLastShownInteraction = nil;
@@ -338,6 +344,24 @@ static void DKInfoShowForDuration(void) {
     DKInfoScheduleHide();
 }
 
+// 上滑切下一个：立即隐藏且不计时，后续一直上滑就一直隐藏，直到下滑才重新显示。
+static void DKInfoHideUntilSwipeDown(void) {
+    [gDKInfoTimer invalidate];
+    gDKInfoTimer = nil;
+    gDKInfoHidden = YES;
+    DKInfoRefreshAll();
+}
+
+static void DKInfoNoteSwipeDirection(BOOL swipeUp) {
+    gDKInfoSwipeUp = swipeUp;
+    if (DKInfoPermanentlyHidden()) return;
+    if (swipeUp) {
+        DKInfoHideUntilSwipeDown();
+    } else {
+        DKInfoShowForDuration();
+    }
+}
+
 // 档位变化：选「关闭」时立即永久隐藏并取消计时；选任一秒数时先显示，满设定秒数后隐藏。
 static void DKInfoAutoHideSettingChanged(void) {
     if (DKInfoAutoHideEnabled()) {
@@ -359,7 +383,11 @@ static void DKInfoNoteCurrentInteraction(AWEPlayInteractionViewController *contr
     if (controller == gDKLastShownInteraction && now - gDKLastShownTime < 1.0) return;
     gDKLastShownInteraction = controller;
     gDKLastShownTime = now;
-    DKInfoShowForDuration();
+    if (gDKInfoSwipeUp && !DKInfoPermanentlyHidden()) {
+        DKInfoHideUntilSwipeDown();
+    } else {
+        DKInfoShowForDuration();
+    }
 }
 
 static BOOL DKAutoTuckBarVisible(void) {
