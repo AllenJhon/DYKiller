@@ -245,6 +245,8 @@ static BOOL gDKInfoHidden = NO;
 // 最近一次滑动方向：上滑切下一个时文案一直隐藏；下滑回上一个时显示设定秒数。
 static BOOL gDKInfoSwipeUp = NO;
 static NSTimer *gDKInfoTimer = nil;
+// 面板/键盘遮挡时推迟隐藏的次数上限：抖音常驻 presentedViewController 会让推迟无限循环、文案永远藏不住，封顶后强制隐藏。
+static NSInteger gDKInfoHideDeferrals = 0;
 static __weak AWEPlayInteractionViewController *gDKCurrentInteraction = nil;
 static __weak AWEPlayInteractionViewController *gDKLastShownInteraction = nil;
 static NSTimeInterval gDKLastShownTime = 0;
@@ -327,11 +329,14 @@ static void DKInfoScheduleHide(void) {
         if (!DKInfoAutoHideEnabled()) return;
         // 键盘弹起、评论/分享面板打开期间不隐藏：推迟一个完整设定周期再检查，
         // 面板关闭后最多再显示约一个设定周期才隐藏。
-        if (DKAutoTuckBlockedByOverlay()
-            || (gDKCurrentInteraction && [gDKCurrentInteraction isCommentVCShowing])) {
+        if ((DKAutoTuckBlockedByOverlay()
+            || (gDKCurrentInteraction && [gDKCurrentInteraction isCommentVCShowing]))
+            && gDKInfoHideDeferrals < 2) {
+            gDKInfoHideDeferrals++;
             DKInfoScheduleHide();
             return;
         }
+        gDKInfoHideDeferrals = 0;
         gDKInfoHidden = YES;
         DKInfoRefreshAll();
     }];
@@ -340,6 +345,7 @@ static void DKInfoScheduleHide(void) {
 // 显示名称文案并按设定秒数重新计时：切换视频、手动展开底栏时调用。
 // 选「关闭」时不显示：保持永久隐藏，只刷新一遍把新视频的元素压住，不计时。
 static void DKInfoShowForDuration(void) {
+    gDKInfoHideDeferrals = 0;
     if (DKInfoPermanentlyHidden()) {
         [gDKInfoTimer invalidate];
         gDKInfoTimer = nil;
