@@ -19,7 +19,8 @@
 
 // 上滑累计到这个距离收缩，下滑累计到这个距离展开。
 static const CGFloat kDKCollapseDistance = 48.0;
-static const CGFloat kDKExpandDistance = 12.0;
+// 展开阈值不能太小：上滑起手向下漂移十几 pt 很常见，12pt 会误判方向并锁死本次手势。
+static const CGFloat kDKExpandDistance = 32.0;
 static const CGFloat kDKFlickProjection = 0.1;
 
 static BOOL DKCollapseSupported(void) {
@@ -39,35 +40,51 @@ DKTabBarCollapseSide DKTabBarCollapseCurrentSide(void) {
 
 // 仅旁听触摸（不取消、不延迟），沿响应链向上识别可竖向滚动的 UIScrollView。
 static void DKInfoNoteSwipeDirection(BOOL swipeUp);
+static BOOL DKCollapseKeyboardVisible(void);
+static BOOL DKCollapseCommentShowing(void);
 
 @interface DKTabBarCollapsePanTarget : NSObject <UIGestureRecognizerDelegate>
 @end
 
 @implementation DKTabBarCollapsePanTarget {
-    BOOL _fired;
+    // 滑动中只记录待执行方向（1 上滑 / -1 下滑 / 0 无），松手才执行：
+    // 手指还按着时触发底栏形变+全量刷新会堵主线程、打断抖音分页滚动（偶尔划不动）。
+    NSInteger _pendingDirection;
 }
 
 - (void)handlePan:(UIPanGestureRecognizer *)pan {
-    if (pan.state == UIGestureRecognizerStateBegan) _fired = NO;
+    if (DKTabBarCollapseCurrentSide() == DKTabBarCollapseSideOff) return;
+    if (pan.state == UIGestureRecognizerStateBegan) _pendingDirection = 0;
+    if (pan.state == UIGestureRecognizerStateCancelled
+        || pan.state == UIGestureRecognizerStateFailed) {
+        _pendingDirection = 0;
+        return;
+    }
     BOOL ended = pan.state == UIGestureRecognizerStateEnded;
-    if ((pan.state != UIGestureRecognizerStateChanged && !ended) || _fired) return;
+    if (pan.state != UIGestureRecognizerStateChanged && !ended) return;
 
     CGPoint translation = [pan translationInView:pan.view];
-    if (fabs(translation.y) <= fabs(translation.x)) return;
-    // 短促快滑移动距离不够也能翻页，松手时把速度折算成距离。
-    if (ended) translation.y += [pan velocityInView:pan.view].y * kDKFlickProjection;
-    if (translation.y <= -kDKCollapseDistance) {
-        _fired = YES;
-        DKInfoNoteSwipeDirection(YES);
-        DKGlassTabBarSetCollapsed(YES);
-    } else if (translation.y >= kDKExpandDistance) {
-        _fired = YES;
-        DKInfoNoteSwipeDirection(NO);
-        DKGlassTabBarSetCollapsed(NO);
+    if (fabs(translation.y) > fabs(translation.x)) {
+        // 短促快滑移动距离不够也能翻页，松手时把速度折算成距离。
+        CGFloat effectiveY = translation.y
+            + (ended ? [pan velocityInView:pan.view].y * kDKFlickProjection : 0);
+        if (effectiveY <= -kDKCollapseDistance) {
+            _pendingDirection = 1;
+        } else if (effectiveY >= kDKExpandDistance) {
+            _pendingDirection = -1;
+        }
     }
+    if (!ended || _pendingDirection == 0) return;
+    BOOL swipeUp = _pendingDirection > 0;
+    _pendingDirection = 0;
+    DKInfoNoteSwipeDirection(swipeUp);
+    DKGlassTabBarSetCollapsed(swipeUp);
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    // 动态收缩关闭、键盘弹起或评论面板打开时不判定方向，避免关了还贴边、面板里滚动误触发。
+    if (DKTabBarCollapseCurrentSide() == DKTabBarCollapseSideOff
+        || DKCollapseKeyboardVisible() || DKCollapseCommentShowing()) return NO;
     UIView *bar = DKGlassBarHostCurrent().superview;
     if (!bar.window || bar.isHidden || bar.alpha < 0.01 || [touch.view isDescendantOfView:bar]) return NO;
 
@@ -127,6 +144,10 @@ static NSTimeInterval DKAutoTuckDelay(void) {
 
 static BOOL gDKCollapsed = NO;
 static BOOL gDKKeyboardVisible = NO;
+
+static BOOL DKCollapseKeyboardVisible(void) {
+    return gDKKeyboardVisible;
+}
 static NSTimer *gDKIdleTimer = nil;
 static NSTimeInterval gDKLastTouchReset = 0;
 
@@ -248,6 +269,10 @@ static NSTimer *gDKInfoTimer = nil;
 // 面板/键盘遮挡时推迟隐藏的次数上限：抖音常驻 presentedViewController 会让推迟无限循环、文案永远藏不住，封顶后强制隐藏。
 static NSInteger gDKInfoHideDeferrals = 0;
 static __weak AWEPlayInteractionViewController *gDKCurrentInteraction = nil;
+
+static BOOL DKCollapseCommentShowing(void) {
+    return gDKCurrentInteraction && [gDKCurrentInteraction isCommentVCShowing];
+}
 static __weak AWEPlayInteractionViewController *gDKLastShownInteraction = nil;
 static NSTimeInterval gDKLastShownTime = 0;
 
@@ -276,7 +301,8 @@ void DKTabBarCollapseRestoreHide(UIView *view) {
     objc_setAssociatedObject(view, &kDKCollapseHideAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(view, &kDKCollapseHideInteractionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     view.userInteractionEnabled = savedInteraction ? savedInteraction.boolValue : YES;
-    DKCollapseFadeTo(view, savedAlpha.doubleValue);
+    // 保存时若正赶上抖音把视图设为透明（淡入/清屏/复用过渡），恢复到 0 会让文案永久消失。
+    DKCollapseFadeTo(view, savedAlpha.doubleValue > 0.01 ? savedAlpha.doubleValue : 1.0);
 }
 
 void DKTabBarCollapseApplyInfoVisibility(UIView *view) {
@@ -419,15 +445,26 @@ static BOOL DKAutoTuckBlockedByOverlay(void) {
 
 static void DKAutoTuckSchedule(void);
 
+// 面板遮挡推迟次数上限：抖音常驻 presentedViewController 会让推迟无限循环、贴边永远不触发。
+static NSInteger gDKAutoTuckDeferrals = 0;
+
 static void DKAutoTuckFire(void) {
     gDKIdleTimer = nil;
     if (gDKCollapsed || DKAutoTuckDelay() <= 0 || DKTabBarCollapseCurrentSide() == DKTabBarCollapseSideOff
         || !DKGlassTabBarActive()) return;
-    // 底栏被抖音隐藏（清屏、聊天页等）或有面板/键盘时不收，重新等一个完整闲置周期。
-    if (!DKAutoTuckBarVisible() || DKAutoTuckBlockedByOverlay()) {
+    // 底栏被抖音隐藏（清屏、聊天页等）或有面板/键盘时不收，重新等一个完整闲置周期；
+    // 键盘是硬阻挡不封顶，面板判定封顶 3 次后只看键盘与底栏可见。
+    BOOL barVisible = DKAutoTuckBarVisible();
+    BOOL blocked = !barVisible
+        || (DKAutoTuckBlockedByOverlay()
+            && (gDKKeyboardVisible || gDKAutoTuckDeferrals < 3));
+    if (!barVisible) gDKAutoTuckDeferrals = 0;
+    if (blocked) {
+        gDKAutoTuckDeferrals++;
         DKAutoTuckSchedule();
         return;
     }
+    gDKAutoTuckDeferrals = 0;
     DKGlassTabBarSetCollapsed(YES);
 }
 
@@ -447,6 +484,7 @@ static void DKAutoTuckNoteActivity(void) {
     NSTimeInterval now = CACurrentMediaTime();
     if (now - gDKLastTouchReset < 0.25) return;
     gDKLastTouchReset = now;
+    gDKAutoTuckDeferrals = 0;
     DKAutoTuckSchedule();
 }
 
@@ -459,6 +497,8 @@ void DKTabBarCollapseStateDidChange(BOOL collapsed) {
         DKCollapseSinkAnimateToTarget();
     } else {
         DKAutoTuckSchedule();
+        // 展开（下滑或点圆键）后清掉上滑状态，避免切下一条时文案立刻被隐藏。
+        gDKInfoSwipeUp = NO;
         // 展开时下沉量回到 0，名称文案重新显示设定秒数，方便主动查看。
         DKCollapseSinkAnimateToTarget();
         DKInfoShowForDuration();
