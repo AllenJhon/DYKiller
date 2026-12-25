@@ -20,7 +20,7 @@ jobs:
   build:
     # Pinned on purpose: the glass tab bar needs an iOS 26 SDK, and the macos-latest label
     # migrates gradually — falling back to macOS 15 breaks the build on undeclared symbols.
-    runs-on: macos-26
+    runs-on: macos-15
     env:
       THEOS_LOGOS_REV: a62370066a97e36d59b200a9fa10c5091f5e8972
 
@@ -28,6 +28,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Select Xcode 26
+        run: sudo xcode-select -s /Applications/Xcode_26.3.app && xcodebuild -version
 
       - name: Resolve DYKiller version
         id: package
