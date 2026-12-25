@@ -176,11 +176,19 @@ static void DKInfoApplyRows(UIStackView *stack, CGFloat offset, CGFloat shiftX) 
 
     // mask 向四周外扩栈的尺寸，覆盖缩放与上移后越出行 bounds 的内容。
     CGSize outset = stack.bounds.size;
+    // kind 判定含 KVC 取 element，同一行在透明度与缩放里各算一遍是纯浪费：
+    // 本次 Apply 内先逐行算好缓存，缩放 block 直接查表（block 同步执行，表活过调用）。
+    NSMutableDictionary<NSValue *, NSNumber *> *kinds = [NSMutableDictionary dictionary];
     for (UIView *row in stack.arrangedSubviews) {
-        DKAdjustFade(row, DKInfoAlpha(row, DKInfoKindOfRowInStack(stack, row)), outset);
+        DKInfoRowKind kind = DKInfoKindOfRowInStack(stack, row);
+        kinds[[NSValue valueWithPointer:row]] = @(kind);
+        DKAdjustFade(row, DKInfoAlpha(row, kind), outset);
     }
     DKAdjustStackRows(stack, DKStackEdgeLeft,
-                      ^CGFloat(UIView *row) { return DKInfoScale(DKInfoKindOfRowInStack(stack, row)); },
+                      ^CGFloat(UIView *row) {
+                          NSNumber *kind = kinds[[NSValue valueWithPointer:row]];
+                          return DKInfoScale(kind ? (DKInfoRowKind)kind.integerValue : DKInfoRowOther);
+                      },
                       ^CGFloat(UIView *row) { return DKInfoRowContentBottom(row); });
     DKAdjustTransform(stack, CGAffineTransformMakeTranslation(shiftX, -offset));
     // 名称文案显示满设定秒数后自动隐藏，切换视频或展开底栏时重新显示。
@@ -204,7 +212,10 @@ void DKInfoAppearanceRefresh(void) {
         dispatch_async(dispatch_get_main_queue(), ^{ DKInfoAppearanceRefresh(); });
         return;
     }
+    // 只刷正在显示的栈：预加载/离屏栈刷了也看不见，却要付逐行 KVC 与递归算底边的钱，
+    // 且常在松手瞬间同步执行、堵分页滚动。离屏栈回到屏幕时自有布局回调重新 Apply。
     for (UIStackView *stack in gDKInfoStacks.allObjects) {
+        if (!stack.window) continue;
         [stack setNeedsLayout];
         [stack layoutIfNeeded];
     }

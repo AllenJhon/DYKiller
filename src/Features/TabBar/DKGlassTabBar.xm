@@ -65,6 +65,12 @@ static id gProxy = nil;
 static UITabBarController *gBarHost = nil;
 static DKTabBarCollapseSide gHostSide = DKTabBarCollapseSideOff;
 static BOOL gCollapsed = NO;
+// SetCollapsed 时收缩底板/provider 尚不可用而挂起的目标状态；布局识别到底板后重试，避免静默丢失。
+static BOOL gHasPendingCollapsed = NO;
+static BOOL gPendingCollapsed = NO;
+static BOOL gPendingRetryScheduled = NO;
+static NSUInteger gPendingRetryCount = 0;
+static void DKGlassRetryPendingCollapsed(void);
 static __weak UIView *gCollapsePlatter = nil;
 static CGRect gCollapseFrame = {{0.0, 0.0}, {0.0, 0.0}};
 static UIView *gCollapseDot = nil;
@@ -1066,6 +1072,8 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
     CGAffineTransform transform = CGAffineTransformMakeScale(capsuleScale, capsuleScale);
     if (!CGAffineTransformEqualToTransform(host.transform, transform)) host.transform = transform;
     DKGlassPlaceCollapsePlatter(collapsePlatter, size.width, left, capsuleX, capsuleScale);
+    // 底板刚被识别/落位：挂起的收缩目标在下一 runloop 重试，不在布局回调里直接形变防重入。
+    if (gHasPendingCollapsed && collapsePlatter) { gPendingRetryCount = 0; DKGlassRetryPendingCollapsed(); }
     DKGlassPadElementsLayout(douyinBar, groupFrame);
     if (!available) return;
 
@@ -1140,6 +1148,7 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, NSArray *buttons) {
     gHostSide = DKTabBarCollapseSideOff;
     if (gCollapsed) DKTabBarCollapseStateDidChange(NO);
     gCollapsed = NO;
+    gHasPendingCollapsed = NO;
     gCollapsePlatter = nil;
     gCollapseDot = nil;
     gBar = nil;
@@ -1261,28 +1270,83 @@ static void DKGlassAnimatePlusKey(void) {
     DKAudioVisualizerLayout(gDouyinBar);
 }
 
-// 系统没有公开手动收缩的方法，入口在 visual provider。系统改名时不收缩，底栏保持展开。
-void DKGlassTabBarSetCollapsed(BOOL collapsed) {
-    if (collapsed == gCollapsed || !gCollapsePlatter) return;
+// 系统没有公开手动收缩的方法，入口在 visual provider。系统改名时入口不可用，目标状态挂起待重试。
+static id DKGlassCollapseProvider(void) {
     static Ivar providerIvar;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ providerIvar = class_getInstanceVariable(UITabBar.class, "_visualProvider"); });
-    id provider = providerIvar ? object_getIvar(gBar, providerIvar) : nil;
-    SEL selector = NSSelectorFromString(@"setMinimized:");
-    if (![provider respondsToSelector:selector]) return;
+    id provider = (providerIvar && gBar) ? object_getIvar(gBar, providerIvar) : nil;
+    return [provider respondsToSelector:NSSelectorFromString(@"setMinimized:")] ? provider : nil;
+}
 
+// 读 provider 当前 minimized；私有 getter 不存在时返回 NO 且 *known=NO，调用方按未知处理。
+static BOOL DKGlassProviderMinimized(id provider, BOOL *known) {
+    for (NSString *name in @[ @"isMinimized", @"minimized" ]) {
+        SEL selector = NSSelectorFromString(name);
+        if ([provider respondsToSelector:selector]) {
+            *known = YES;
+            return ((BOOL (*)(id, SEL))objc_msgSend)(provider, selector);
+        }
+    }
+    *known = NO;
+    return NO;
+}
+
+static void DKGlassApplyCollapsed(BOOL collapsed, id provider) {
     // 图片先换好：圆键沿用选中项的图。
     gCollapsed = collapsed;
+    gHasPendingCollapsed = NO;
+    gPendingRetryCount = 0;
     DKGlassApplyItemImages();
-    ((void (*)(id, SEL, BOOL))objc_msgSend)(provider, selector, collapsed);
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(provider, NSSelectorFromString(@"setMinimized:"), collapsed);
     DKGlassAnimatePlusKey();
     DKTabBarCollapseStateDidChange(collapsed);
 }
 
+// 挂起目标的重试：下一 runloop 再试，底板/provider 就绪后由 SetCollapsed 正常落地；
+// 仍不可用则继续挂起，等下一次布局识别到底板时再调度，不忙等。
+static void DKGlassRetryPendingCollapsed(void) {
+    // 上限防 provider 入口永久不可用时 runloop 空转；布局识别到底板时会清零计数重新武装。
+    if (!gHasPendingCollapsed || gPendingRetryScheduled || gPendingRetryCount >= 8) return;
+    gPendingRetryScheduled = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        gPendingRetryScheduled = NO;
+        gPendingRetryCount++;
+        if (gHasPendingCollapsed) DKGlassTabBarSetCollapsed(gPendingCollapsed);
+    });
+}
+
+void DKGlassTabBarSetCollapsed(BOOL collapsed) {
+    id provider = gCollapsePlatter ? DKGlassCollapseProvider() : nil;
+    if (!provider) {
+        // 底板未识别或 provider 入口暂不可用：挂起目标而非静默丢弃，布局后重试。
+        gPendingCollapsed = collapsed;
+        gHasPendingCollapsed = YES;
+        DKGlassRetryPendingCollapsed();
+        return;
+    }
+    if (collapsed == gCollapsed) {
+        // 同值也要对账：本地状态可能已被胶囊普通显示等路径改偏，provider 实际值不一致时重新对齐。
+        BOOL known = NO;
+        BOOL minimized = DKGlassProviderMinimized(provider, &known);
+        gHasPendingCollapsed = NO;
+        if (known && minimized != collapsed) DKGlassApplyCollapsed(collapsed, provider);
+        return;
+    }
+    DKGlassApplyCollapsed(collapsed, provider);
+}
+
 // 点圆键由系统直接展开，胶囊一显示就同步状态，拍摄键与系统形变同时开始。
+// 但胶囊也会因布局/复用/切页被普通显示：provider 仍 minimized 时那不是展开，忽略，
+// 否则本地状态变展开、系统仍收缩，之后下滑同值 return 再也展不开。
 void DKGlassTabBarPlatterDidShow(UIView *platter) {
     if (!gCollapsed || platter != gPlatter) return;
+    id provider = DKGlassCollapseProvider();
+    BOOL known = NO;
+    BOOL minimized = provider ? DKGlassProviderMinimized(provider, &known) : NO;
+    if (known && minimized) return;
     gCollapsed = NO;
+    gHasPendingCollapsed = NO;
     DKGlassApplyItemImages();
     DKGlassAnimatePlusKey();
     DKTabBarCollapseStateDidChange(NO);

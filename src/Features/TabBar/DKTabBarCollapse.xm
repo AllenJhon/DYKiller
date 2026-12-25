@@ -201,12 +201,16 @@ static void DKCollapseSinkRefreshAll(void) {
         gDKShiftXAmount = gDKShiftXTarget;
         [link invalidate];
         if (gDKSinkLink == link) gDKSinkLink = nil;
-    } else {
-        // 与系统底栏形变接近的节奏：约 0.35 秒到位。
-        gDKSinkAmount += diffY * 0.22;
-        gDKShiftXAmount += diffX * 0.22;
+        // 只在到位帧全量刷新一遍把最终 transform 写下去。
+        DKCollapseSinkRefreshAll();
+        return;
     }
-    DKCollapseSinkRefreshAll();
+    // 与系统底栏形变接近的节奏：约 0.35 秒到位。
+    // 动画期只推进数值，不每帧全量刷新（逐栈 layoutIfNeeded + 逐行 KVC）：
+    // 那正好与松手后的分页减速、系统形变同帧竞争，是偶发划不动/掉帧的来源。
+    // 代价是文案/相关栏/进度条在动画结束帧一次性落到终点，不再逐帧跟随下沉。
+    gDKSinkAmount += diffY * 0.22;
+    gDKShiftXAmount += diffX * 0.22;
 }
 @end
 
@@ -219,6 +223,9 @@ static void DKCollapseSinkAnimateToTarget(void) {
     if (fabs(gDKSinkTarget - gDKSinkAmount) < 0.5 && fabs(gDKShiftXTarget - gDKShiftXAmount) < 0.5) {
         gDKSinkAmount = gDKSinkTarget;
         gDKShiftXAmount = gDKShiftXTarget;
+        // 已到位就先停掉可能还在跑的 link，避免它下一帧又刷新一遍。
+        [gDKSinkLink invalidate];
+        gDKSinkLink = nil;
         DKCollapseSinkRefreshAll();
         return;
     }
@@ -336,12 +343,26 @@ void DKTabBarCollapseApplyInfoVisibility(UIView *view) {
     }
 }
 
-static void DKInfoRefreshAll(void) {
+static void DKInfoRefreshAllNow(void) {
     DKInfoAppearanceRefresh();
     DKRelatedBarOffsetRefresh();
     DKProgressOffsetRefreshAll();
     // 顶栏（频道栏/搜索等）跟文案同步隐藏/显示，共用同一状态与计时。
     DKTopBarInfoVisibilityRefresh();
+}
+
+// 全量刷新合并到下一 runloop 执行：松手 Ended、底栏形变回调、计时器到点常在同一帧
+// 连环触发 DKInfoRefreshAll，同步逐栈 layoutIfNeeded 正好压在分页滚动减速起点，
+// 是偶发划不动的来源。状态（显隐标志/计时/收缩）仍同步更新，只有重活延后一帧；
+// 同一帧内多次请求只刷一遍。永久隐藏不靠这里压 alpha（布局回调里直接压），延后不闪现。
+static BOOL gDKInfoRefreshPending = NO;
+static void DKInfoRefreshAll(void) {
+    if (gDKInfoRefreshPending) return;
+    gDKInfoRefreshPending = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        gDKInfoRefreshPending = NO;
+        DKInfoRefreshAllNow();
+    });
 }
 
 static void DKInfoScheduleHide(void) {

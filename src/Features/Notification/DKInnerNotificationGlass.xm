@@ -351,7 +351,7 @@ static UIVisualEffectView *DKNotiAttachCard(AWEInnerNotificationContainerView *c
         glass = DKNotiMakeShell();
         ((DKGlassFlexView *)glass).flexSourceView = container;
         objc_setAssociatedObject(slot, &kSlotGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(container, &kSlotMarkedKey, slot, OBJC_ASSOCIATION_ASSIGN);
+        objc_setAssociatedObject(container, &kSlotMarkedKey, slot, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [gGlassCarriers addObject:glass];
         gEverAttached = YES;
     }
@@ -375,7 +375,7 @@ static void DKNotiDetachCard(AWEInnerNotificationContainerView *container) {
     DKNotiRestoreCorners(container);
     objc_setAssociatedObject(slot, &kSlotColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(slot, &kSlotGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(container, &kSlotMarkedKey, nil, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(container, &kSlotMarkedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 #pragma mark - 回复键
