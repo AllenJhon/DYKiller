@@ -24,22 +24,20 @@ static NSUInteger gDKRichCenterRewrites;
 
 static Class DKRichCollectionClass(void) {
     static Class cls;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ cls = NSClassFromString(@"AWEStoryContainerCollectionView"); });
+    if (!cls) cls = NSClassFromString(@"AWEStoryContainerCollectionView"); // 查不到不缓存，迟到加载后重试
     return cls;
 }
 
 static Class DKRichImageClass(void) {
     static Class cls;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ cls = NSClassFromString(@"BDMultiContentContainer.ImageContentView"); });
+    if (!cls) cls = NSClassFromString(@"BDMultiContentContainer.ImageContentView"); // 查不到不缓存，迟到加载后重试
     return cls;
 }
 
 static NSArray<Class> *DKRichMediaClasses(void) {
     static NSArray<Class> *classes;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
+    // 三个类未齐时不缓存残缺结果，框架迟到加载后下次补齐。
+    if (classes.count < 3) {
         NSMutableArray<Class> *found = [NSMutableArray array];
         for (NSString *name in @[@"BDMultiContentContainer.ImageContentView",
                                  @"BDMultiContentContainer.LivePhotoContentView",
@@ -48,7 +46,7 @@ static NSArray<Class> *DKRichMediaClasses(void) {
             if (cls) [found addObject:cls];
         }
         classes = found.copy;
-    });
+    }
     return classes;
 }
 

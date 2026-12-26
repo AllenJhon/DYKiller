@@ -143,6 +143,7 @@ static void DKTopChannelRecordTitles(AWEFeedChannelManager *manager) {
 
     NSMutableSet<NSString *> *hidden = [NSMutableSet set];
     NSMutableArray *keptModels = [NSMutableArray array];
+    NSMutableSet<NSString *> *keptModelIDs = [NSMutableSet set];
     NSString *mainID = nil;
     for (id model in models) {
         NSString *channelID = DKModelChannelID(model);
@@ -151,6 +152,7 @@ static void DKTopChannelRecordTitles(AWEFeedChannelManager *manager) {
             continue;
         }
         if (!mainID && channelID && DKModelIsMain(model)) mainID = channelID;
+        if (channelID) [keptModelIDs addObject:channelID];
         [keptModels addObject:model];
     }
 
@@ -169,7 +171,16 @@ static void DKTopChannelRecordTitles(AWEFeedChannelManager *manager) {
     // 抖音选中失败时不会自行改选，被移除的选中频道换成主频道。
     id selected = selectedChannelID;
     if ([selected isKindOfClass:NSString.class] && [hidden containsObject:selected]) {
-        selected = mainID && [keptIDs containsObject:mainID] ? mainID : keptIDs.firstObject;
+        // 回退频道须同时有保留的模型与 ID，避免选中一个不存在的频道。
+        selected = nil;
+        if (mainID && [keptIDs containsObject:mainID] && [keptModelIDs containsObject:mainID]) {
+            selected = mainID;
+        } else {
+            for (id channelID in keptIDs) {
+                if ([keptModelIDs containsObject:channelID]) { selected = channelID; break; }
+            }
+        }
+        if (!selected) selected = keptIDs.firstObject;
     }
     %orig(keptModels, keptIDs, reloadType, selected);
     DKTopChannelRecordTitles(self);

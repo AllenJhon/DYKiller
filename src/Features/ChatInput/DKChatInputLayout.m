@@ -15,6 +15,27 @@ const CGFloat kDKChatPanelRadius = 22.0;
 const CGFloat kDKChatFoldedSink = 16.0;
 
 static BOOL gDKChatSyncing;
+// 同步中到达的请求不直接丢弃：记下最近一个，当前轮结束后异步补跑，避免状态 stale。
+static __weak id gDKChatPendingLayout;
+static BOOL gDKChatPendingRestore;
+static BOOL gDKChatPendingScheduled;
+
+static void DKChatQueuePending(id layout, BOOL restore) {
+    gDKChatPendingLayout = layout;
+    gDKChatPendingRestore = restore;
+    if (gDKChatPendingScheduled) return;
+    gDKChatPendingScheduled = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        gDKChatPendingScheduled = NO;
+        id pending = gDKChatPendingLayout;
+        BOOL pendingRestore = gDKChatPendingRestore;
+        gDKChatPendingLayout = nil;
+        gDKChatPendingRestore = NO;
+        if (!pending) return;
+        if (pendingRestore) DKChatInputRestore(pending);
+        else DKChatInputSync(pending);
+    });
+}
 
 #pragma mark - 几何
 
@@ -41,7 +62,9 @@ DKChatRowFrames DKChatRowFramesMake(CGRect band, NSUInteger leftCount, NSUIntege
 
 static NSArray<UIView *> *DKChatShownButtons(id layout, const char *ivar, UIView *elements) {
     NSMutableArray<UIView *> *buttons = [NSMutableArray array];
-    for (UIView *button in DKChatInputObjectIvar(layout, ivar)) {
+    id stored = DKChatInputObjectIvar(layout, ivar);
+    if (![stored isKindOfClass:NSArray.class]) return buttons;
+    for (UIView *button in stored) {
         if (![button isKindOfClass:UIView.class] || button.hidden || button.alpha < 0.01
             || ![button isDescendantOfView:elements]) continue;
         [buttons addObject:button];
@@ -56,6 +79,7 @@ void DKChatInputRowButtons(id layout, NSArray<UIView *> **left, NSArray<UIView *
 }
 
 BOOL DKChatInputRowFrames(id layout, DKChatRowFrames *frames) {
+    if (!frames) return NO;
     UIView *elements = DKChatInputObjectIvar(layout, "_inputBarElementContainer");
     UIView *plate = DKChatInputObjectIvar(layout, "_textViewBackgroundView");
     if (!elements || !plate || CGRectIsEmpty(plate.bounds)) return NO;
@@ -80,9 +104,9 @@ UIEdgeInsets DKChatInputTextInsets(id layout, UIView *growing, UIEdgeInsets nati
     CGRect capsule = [elements convertRect:frames.capsule toView:growing];
     CGFloat padding = text.textContainer.lineFragmentPadding;
     UIEdgeInsets insets = native;
-    insets.left = CGRectGetMinX(capsule) + kDKChatCapsuleTextPadding - padding - text.textContainerInset.left;
-    insets.right = CGRectGetWidth(growing.bounds) - CGRectGetMaxX(capsule) + kDKChatCapsuleTextPadding
-        - padding - text.textContainerInset.right;
+    insets.left = MAX(0.0, CGRectGetMinX(capsule) + kDKChatCapsuleTextPadding - padding - text.textContainerInset.left);
+    insets.right = MAX(0.0, CGRectGetWidth(growing.bounds) - CGRectGetMaxX(capsule) + kDKChatCapsuleTextPadding
+        - padding - text.textContainerInset.right);
     return insets;
 }
 
@@ -105,7 +129,7 @@ UIWindowScene *DKChatInputScene(UIViewController *input) {
 
 UIUserInterfaceStyle DKChatInputStyle(UIViewController *input) {
     UIUserInterfaceStyle style = DKChatInputScene(input).traitCollection.userInterfaceStyle;
-    if (!style) style = input.view.traitCollection.userInterfaceStyle;
+    if (!style) style = input.viewIfLoaded.traitCollection.userInterfaceStyle;
     return style ?: UIUserInterfaceStyleLight;
 }
 
@@ -122,8 +146,9 @@ static void DKChatApplyRow(id layout) {
     if (!DKChatInputRowFrames(layout, &frames)) return;
     NSArray<UIView *> *left, *right;
     DKChatInputRowButtons(layout, &left, &right);
-    for (NSUInteger index = 0; index < frames.leftCount; index++) DKChatSetFrame(left[index], frames.left[index]);
-    for (NSUInteger index = 0; index < frames.rightCount; index++) DKChatSetFrame(right[index], frames.right[index]);
+    // 两次取按钮之间宿主可能改动数组，按较小计数索引防越界。
+    for (NSUInteger index = 0; index < MIN(frames.leftCount, left.count); index++) DKChatSetFrame(left[index], frames.left[index]);
+    for (NSUInteger index = 0; index < MIN(frames.rightCount, right.count); index++) DKChatSetFrame(right[index], frames.right[index]);
     UIView *elements = DKChatInputObjectIvar(layout, "_inputBarElementContainer");
     UIView *audio = DKChatInputObjectIvar(DKChatInputComponent(layout, @"IESIMInputAudioComponent"), "_audioInputView");
     if (audio && !audio.hidden && [audio isDescendantOfView:elements]) DKChatSetFrame(audio, frames.capsule);
@@ -146,18 +171,22 @@ void DKChatInputSync(id layout) {
         dispatch_async(dispatch_get_main_queue(), ^{ DKChatInputSync(layout); });
         return;
     }
-    if (!layout || gDKChatSyncing) return;
+    if (!layout) return;
+    if (gDKChatSyncing) { DKChatQueuePending(layout, NO); return; }
     UIViewController *input = DKChatInputController(layout);
     if (!DKChatInputGlassWanted(input)) {
         DKChatInputRestore(layout);
         return;
     }
     gDKChatSyncing = YES;
-    DKChatInputRegisterLayout(layout);
-    DKChatApplyRow(layout);
-    DKChatApplyTextInsets(layout);
-    DKChatInputGlassApply(layout, DKPrefBool(DKKeyChatInputGlassClear), DKChatInputStyle(input));
-    gDKChatSyncing = NO;
+    @try {
+        DKChatInputRegisterLayout(layout);
+        DKChatApplyRow(layout);
+        DKChatApplyTextInsets(layout);
+        DKChatInputGlassApply(layout, DKPrefBool(DKKeyChatInputGlassClear), DKChatInputStyle(input));
+    } @finally {
+        gDKChatSyncing = NO;
+    }
 }
 
 void DKChatInputRestore(id layout) {
@@ -165,6 +194,7 @@ void DKChatInputRestore(id layout) {
         dispatch_async(dispatch_get_main_queue(), ^{ DKChatInputRestore(layout); });
         return;
     }
-    if (!layout || gDKChatSyncing) return;
+    if (!layout) return;
+    if (gDKChatSyncing) { DKChatQueuePending(layout, YES); return; }
     DKChatInputGlassRestore(layout);
 }

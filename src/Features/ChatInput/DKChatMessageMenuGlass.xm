@@ -13,6 +13,8 @@ static const CGFloat kDKChatMenuCornerRadius = 16.0;
 static const CGFloat kDKChatMenuDefaultFadeHeight = 24.0;
 
 static NSHashTable<AWEIMEmojiReplyMenuView *> *gDKChatMessageMenus;
+// 处于 forceTemplate 的图标数：为 0 时全 App UIImageView setImage: hook 直接放行。
+static NSInteger gDKChatMenuForceTemplateCount = 0;
 
 // 视图圆角、小三角显隐、展开表情底部渐隐蒙版及图标原着色的状态，关闭时还原。
 static char kDKChatMenuCornerStateKey;
@@ -132,6 +134,8 @@ static void DKChatMenuSyncEmoticonPanel(AWEIMEmoticonReplyPanelView *panel, BOOL
     CGFloat fadeHeight = gradient && CGRectGetHeight(gradient.frame) > 1.0
         ? CGRectGetHeight(gradient.frame) : kDKChatMenuDefaultFadeHeight;
     CGFloat stop = height > fadeHeight ? (height - fadeHeight) / height : 0.0;
+    if (CGRectEqualToRect(mask.frame, bounds) && panel.layer.mask == mask
+        && mask.locations.count == 3 && fabs([mask.locations[1] doubleValue] - stop) < 0.001) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     mask.frame = bounds;
@@ -149,7 +153,11 @@ static void DKChatMenuInkIcon(UIImageView *icon, UIColor *ink, BOOL forceTemplat
         state.tintColor = icon.tintColor;
         objc_setAssociatedObject(icon, &kDKChatMenuIconStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    state.forceTemplate = forceTemplate;
+    if (state.forceTemplate != forceTemplate) {
+        state.forceTemplate = forceTemplate;
+        gDKChatMenuForceTemplateCount += forceTemplate ? 1 : -1;
+        if (gDKChatMenuForceTemplateCount < 0) gDKChatMenuForceTemplateCount = 0;
+    }
     UIImage *image = icon.image;
     if (forceTemplate && image && image != state.installedImage) icon.image = image;
     if (![icon.tintColor isEqual:ink]) icon.tintColor = ink;
@@ -158,6 +166,7 @@ static void DKChatMenuInkIcon(UIImageView *icon, UIColor *ink, BOOL forceTemplat
 static void DKChatMenuRestoreIcon(UIImageView *icon) {
     DKChatMenuIconState *state = icon ? objc_getAssociatedObject(icon, &kDKChatMenuIconStateKey) : nil;
     if (!state) return;
+    if (state.forceTemplate && gDKChatMenuForceTemplateCount > 0) gDKChatMenuForceTemplateCount--;
     objc_setAssociatedObject(icon, &kDKChatMenuIconStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     icon.tintColor = state.tintColor;
     if (state.installedImage && icon.image == state.installedImage) icon.image = state.nativeImage;
@@ -309,6 +318,7 @@ void DKChatMessageMenuGlassRefresh(void) {
 %hook UIImageView
 
 - (void)setImage:(UIImage *)image {
+    if (gDKChatMenuForceTemplateCount <= 0) { %orig; return; }
     DKChatMenuIconState *state = objc_getAssociatedObject(self, &kDKChatMenuIconStateKey);
     if (state.forceTemplate) {
         state.nativeImage = image;

@@ -16,8 +16,9 @@ static NSString *gLastResumeTrace = nil;
 
 // 用弱引用而非计数跟踪在屏全屏容器，避免交互式返回取消导致 viewDidAppear: 失配。
 static __weak UIViewController *gFullPanel = nil;
-// 全局 setBackgroundColor: 快速短路标志，避免在热路径读取 __weak 引用。
-static BOOL gBackdropAttached = NO;
+// 全局 setBackgroundColor: 快速短路计数，避免在热路径读取 __weak 引用。
+// 用计数而非 BOOL：多个全屏容器并存时，先 detach 的一个不能关掉其余容器的拦截。
+static NSInteger gBackdropAttachedCount = 0;
 
 NSString *DKCommentPiPGateStats(void) {
     return [NSString stringWithFormat:@"内嵌画中画闸门已关=%lu 次", (unsigned long)gPiPGateHits];
@@ -58,22 +59,24 @@ static void DKAttachBackdrop(UIViewController *panel) {
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     panelView.backgroundColor = UIColor.clearColor;
     panelView.opaque = NO;
-    gBackdropAttached = YES;
+    gBackdropAttachedCount++;
 }
 
 static void DKDetachBackdrop(UIViewController *panel) {
     UIView *page = objc_getAssociatedObject(panel, &kDKBackdropPageKey);
     if (!page) return;
-    gBackdropAttached = NO;
+    if (gBackdropAttachedCount > 0) gBackdropAttachedCount--;
 
     UIView *panelView = panel.viewIfLoaded;
     id baseline = objc_getAssociatedObject(panelView, &kDKPanelColorKey);
     if (baseline) {
         UIColor *color = (baseline == [NSNull null]) ? nil : (UIColor *)baseline;
-        panelView.backgroundColor = color;
-        panelView.opaque = color && CGColorGetAlpha(color.CGColor) >= 0.99;
+        // 先摘 key 再写回：计数仍 >0（其他容器在场）时，本文件与 DKCommentGlass 的
+        // UIView setBackgroundColor: hook 都不能把恢复写入再拦成 clear。
         objc_setAssociatedObject(panelView, &kDKPanelColorKey, nil,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        panelView.backgroundColor = color;
+        panelView.opaque = color && CGColorGetAlpha(color.CGColor) >= 0.99;
     }
 
     [page removeFromSuperview];
@@ -82,10 +85,14 @@ static void DKDetachBackdrop(UIViewController *panel) {
 }
 
 // 垫底期间拦截外观切换对全屏容器写回的不透明底色，并更新恢复基线。
+// 与 DKCommentGlass 的 UIView hook 并存：两者用不同 associated key、作用于不同视图
+// （全屏容器 vs 评论槽位/遮盖层），初始化顺序不影响结果，故不合并、各自快速短路。
+// ChatInput 的子类 hook（AWEIMBottomNewMessageTipsImageView）经 %orig 进入本链，
+// 其视图不带本 key，不会被拦截。
 %hook UIView
 
 - (void)setBackgroundColor:(UIColor *)color {
-    if (gBackdropAttached && color && CGColorGetAlpha(color.CGColor) >= 0.99
+    if (gBackdropAttachedCount > 0 && color && CGColorGetAlpha(color.CGColor) >= 0.99
         && objc_getAssociatedObject(self, &kDKPanelColorKey)) {
         objc_setAssociatedObject(self, &kDKPanelColorKey, color, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         %orig(UIColor.clearColor);

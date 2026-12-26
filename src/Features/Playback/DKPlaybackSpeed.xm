@@ -105,6 +105,10 @@ NSNumber *DKSpeedParse(NSString *text, NSString **reason) {
         if (reason) *reason = @"倍速需大于 0";
         return nil;
     }
+    if (speed > 100.0) {
+        if (reason) *reason = @"倍速过大";
+        return nil;
+    }
     return @(speed);
 }
 
@@ -132,13 +136,25 @@ NSString *DKSpeedDisplayText(double speed) {
 
 NSArray<NSNumber *> *DKSpeedFloatSpeeds(void) {
     NSString *stored = [NSUserDefaults.standardUserDefaults stringForKey:DKKeySpeedFloatList];
-    NSMutableArray<NSNumber *> *speeds = [NSMutableArray array];
-    for (NSString *part in [(stored.length ? stored : DKSpeedFloatDefaultList) componentsSeparatedByString:@","]) {
-        NSNumber *speed = DKSpeedParse(part, NULL);
-        if (speed && ![speeds containsObject:speed] && speeds.count < DKSpeedFloatMaximumCount) [speeds addObject:speed];
+    static NSString *cachedStored;
+    static NSArray<NSNumber *> *cachedSpeeds;
+    static NSObject *cacheLock;
+    static dispatch_once_t cacheOnce;
+    dispatch_once(&cacheOnce, ^{ cacheLock = [NSObject new]; });
+    @synchronized (cacheLock) {
+        if (cachedSpeeds && ((stored == cachedStored) || [stored isEqualToString:cachedStored])) {
+            return cachedSpeeds;
+        }
+        NSMutableArray<NSNumber *> *speeds = [NSMutableArray array];
+        for (NSString *part in [(stored.length ? stored : DKSpeedFloatDefaultList) componentsSeparatedByString:@","]) {
+            NSNumber *speed = DKSpeedParse(part, NULL);
+            if (speed && ![speeds containsObject:speed] && speeds.count < DKSpeedFloatMaximumCount) [speeds addObject:speed];
+        }
+        if (![speeds containsObject:@1.0]) [speeds insertObject:@1.0 atIndex:0];
+        cachedStored = [stored copy];
+        cachedSpeeds = [speeds copy];
+        return cachedSpeeds;
     }
-    if (![speeds containsObject:@1.0]) [speeds insertObject:@1.0 atIndex:0];
-    return speeds;
 }
 
 #pragma mark - 保持倍速
@@ -155,7 +171,7 @@ void DKSpeedClearStickyIfUnused(void) {
 static double DKSpeedSticky(void) {
     if (!DKSpeedAnyForceEnabled()) return 0;
     double speed = [NSUserDefaults.standardUserDefaults doubleForKey:DKKeySpeedSticky];
-    return speed > 0.0 && isfinite(speed) && !DKSpeedIsNormal(speed) ? speed : 0;
+    return speed > 0.0 && speed <= 100.0 && isfinite(speed) && !DKSpeedIsNormal(speed) ? speed : 0;
 }
 
 // 选回 1.0x 一律清除保持；其余倍速仅在对应入口的持续生效开启时写入，未开启时保留原保持值。

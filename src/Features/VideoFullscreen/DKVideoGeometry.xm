@@ -17,7 +17,7 @@ static const CGFloat kDKFullscreenMinAspect = 1.70;
 static const long long kDKAwemeTypeImage = 68;
 // @3x 像素对齐容差。
 static const CGFloat kDKGeometryTolerance = 0.5;
-static void (*gRestoreHooks[4])(void);
+static void (*gRestoreHooks[16])(void);
 static NSUInteger gRestoreCount = 0;
 
 BOOL DKVideoFullscreenOn(void) {
@@ -30,6 +30,9 @@ BOOL DKCommentFreezeOn(void) {
 
 void DKVideoFullscreenRegisterRestore(void (*restore)(void)) {
     if (!restore || gRestoreCount >= sizeof(gRestoreHooks) / sizeof(gRestoreHooks[0])) return;
+    for (NSUInteger i = 0; i < gRestoreCount; i++) {
+        if (gRestoreHooks[i] == restore) return; // 同一还原钩子只登记一次
+    }
     gRestoreHooks[gRestoreCount++] = restore;
 }
 
@@ -37,15 +40,13 @@ void DKVideoFullscreenRegisterRestore(void (*restore)(void)) {
 
 static Class DKMergeClass(void) {
     static Class cls;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ cls = NSClassFromString(@"AWEDPlayerViewController_Merge"); });
+    if (!cls) cls = NSClassFromString(@"AWEDPlayerViewController_Merge"); // 查不到不缓存，迟到加载后重试
     return cls;
 }
 
 static Class DKPlayInteractionClass(void) {
     static Class cls;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ cls = NSClassFromString(@"AWEPlayInteractionViewController"); });
+    if (!cls) cls = NSClassFromString(@"AWEPlayInteractionViewController"); // 查不到不缓存，迟到加载后重试
     return cls;
 }
 

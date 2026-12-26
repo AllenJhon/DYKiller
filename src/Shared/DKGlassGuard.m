@@ -52,6 +52,7 @@ static NSSet<NSString *> *DKGlassGatedKeySet(void) {
                DKKeyMediaSaveGlassClear,
                DKKeySettingsPageGlass,
                DKKeyInteractionGlass,
+               DKKeyInteractionTuck,
                nil];
     });
     return set;
@@ -81,6 +82,8 @@ static void DKGlassResetPrefsIfUnsupported(void) {
     for (NSString *key in DKGlassGatedKeySet()) {
         [defaults removeObjectForKey:key];
     }
+    // 旧版文案自动隐藏开关不在守卫表里，但新时长键被清后 hook 会回退读它，一并清掉防复活。
+    [defaults removeObjectForKey:DKKeyGlassTabBarInfoAutoHide];
     [defaults synchronize];
 }
 

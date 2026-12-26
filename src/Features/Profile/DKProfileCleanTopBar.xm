@@ -67,7 +67,15 @@ static void DKProfileNaviApplyView(UIView *view) {
 }
 
 static UIView *DKProfileNaviTrackView(id controller, DKProfileNaviItem item, UIView *view) {
-    if (![view isKindOfClass:UIView.class] || !NSThread.isMainThread) return view;
+    if (![view isKindOfClass:UIView.class]) return view;
+    if (!NSThread.isMainThread) {
+        // 非主线程取到视图时转主队列登记并补挂 mask，避免条目永久未标记。
+        dispatch_async(dispatch_get_main_queue(), ^{
+            DKProfileNaviTrackView(controller, item, view);
+            DKProfileNaviApplyView(view);
+        });
+        return view;
+    }
     BOOL mine = DKProfileNaviIsMine(controller);
     objc_setAssociatedObject(view, &kDKProfileNaviItemKey, mine ? @(item) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!gDKProfileNaviViews) gDKProfileNaviViews = [NSHashTable weakObjectsHashTable];
@@ -81,11 +89,10 @@ static UIView *DKProfileNaviTrackView(id controller, DKProfileNaviItem item, UIV
 }
 
 static BOOL DKProfileNaviHitRemoved(UIView *container, UIView *hit) {
-    for (UIView *view in container.subviews) {
+    // 条目视图可能嵌在容器子视图之内；沿命中视图祖先链查找标记。
+    for (UIView *view = hit; view && view != container; view = view.superview) {
         DKProfileNaviItem item = DKProfileNaviItemOfView(view);
-        if (item != DKProfileNaviItemNone && DKProfileNaviMode(item) == DKDisplayModeRemove && [hit isDescendantOfView:view]) {
-            return YES;
-        }
+        if (item != DKProfileNaviItemNone && DKProfileNaviMode(item) == DKDisplayModeRemove) return YES;
     }
     return NO;
 }

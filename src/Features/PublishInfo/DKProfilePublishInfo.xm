@@ -8,7 +8,7 @@
 #import "DKUtils.h"
 #import <objc/runtime.h>
 
-static char kDKProfileRows, kDKProfileBottomState, kDKProfileBottomHeight;
+static char kDKProfileRows, kDKProfileBottomState, kDKProfileBottomHeight, kDKProfileCoverState;
 static NSHashTable<AWEUserWorkCellViewModel *> *gDKProfileModels;
 static NSHashTable<UICollectionView *> *gDKProfileLists;
 
@@ -19,6 +19,7 @@ static BOOL DKProfilePublishWanted(void) {
 static NSString *DKProfileTime(AWEAwemeModel *model) {
     double seconds = model.createTime.doubleValue;
     if (!isfinite(seconds) || seconds <= 0) return nil;
+    if (seconds > 1e11) seconds /= 1000; // 毫秒时间戳与播放页一致处理
     static NSDateFormatter *formatter;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -160,7 +161,11 @@ static void DKProfileCoverApply(AWEUserWorkCollectionViewComponentCell *cell) {
         @"AWEUserWorkCellCoverContainerComponent_NEWAPI");
     AWEUserWorkCellLeftBottomContainerComponent_NEWAPI *corner = DKProfileComponent(coverComponent.subComponents,
         @"AWEUserWorkCellLeftBottomContainerComponent_NEWAPI");
-    AWEUserWorkCellIconLabelStarAtlasTagLabelComponent_NEWAPI *like = corner.componentDict[@"AWEUserWorkCellIconLabelStarAtlasTagLabelComponent_NEWAPI"];
+    id likeObject = corner.componentDict[@"AWEUserWorkCellIconLabelStarAtlasTagLabelComponent_NEWAPI"];
+    static Class likeClass;
+    if (!likeClass) likeClass = NSClassFromString(@"AWEUserWorkCellIconLabelStarAtlasTagLabelComponent_NEWAPI");
+    AWEUserWorkCellIconLabelStarAtlasTagLabelComponent_NEWAPI *like =
+        (likeClass && [likeObject isKindOfClass:likeClass]) ? likeObject : nil;
     UIView *icon = like.iconViewVirtualView.renderedView;
     UILabel *label = (id)like.countLabelVirtualView.renderedView;
     UIView *cover = cell.coverContainerView;
@@ -183,6 +188,18 @@ static void DKProfileCoverApply(AWEUserWorkCollectionViewComponentCell *cell) {
     AWEAwemeModel *model = vm.cellContext.data;
     NSString *time = DKPrefBool(DKKeyProfilePublishTime) ? DKProfileTime(model) : nil;
     NSString *location = DKProfileLocation(model);
+    // 文字与几何都没变时跳过测量与排版（cell 布局很频繁）；地区异步解析回来后文字变化会重新排。
+    NSArray *coverState = objc_getAssociatedObject(cell, &kDKProfileCoverState);
+    if (coverState && [coverState[0] isEqual:time ?: [NSNull null]]
+        && [coverState[1] isEqual:location ?: [NSNull null]]
+        && CGRectEqualToRect([coverState[2] CGRectValue], iconRect)
+        && CGRectEqualToRect([coverState[3] CGRectValue], labelRect)
+        && CGSizeEqualToSize([coverState[4] CGSizeValue], cover.bounds.size)) return;
+    objc_setAssociatedObject(cell, &kDKProfileCoverState,
+                             @[ time ?: [NSNull null], location ?: [NSNull null],
+                                [NSValue valueWithCGRect:iconRect], [NSValue valueWithCGRect:labelRect],
+                                [NSValue valueWithCGSize:cover.bounds.size] ],
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     UIFont *font = DKProfileFont();
     // 三列封面的图标框与符号尺寸跟随原生点赞图标，字重取 Bold 以对齐描边粗细。
     CGSize iconSize = iconRect.size;
@@ -228,7 +245,9 @@ static void DKProfileCoverApply(AWEUserWorkCollectionViewComponentCell *cell) {
         : 0;
     CGFloat between = timeHeight && locationHeight ? gap : 0;
     CGFloat height = timeHeight + locationHeight + between;
-    rows.frame = CGRectMake(iconRect.origin.x, CGRectGetMinY(iconRect) - gap - height, width, height);
+    // 行块不越过封面顶部。
+    CGFloat rowsY = MAX(0.0, CGRectGetMinY(iconRect) - gap - height);
+    rows.frame = CGRectMake(iconRect.origin.x, rowsY, width, height);
     rows.location.frame = CGRectMake(0, 0, width, locationHeight);
     rows.time.frame = CGRectMake(0, locationHeight + between, width, timeHeight);
     [rows.location applyIconPointSize:symbolPointSize weight:UIImageSymbolWeightBold];
@@ -383,6 +402,10 @@ void DKProfilePublishInfoRefresh(void) {
         state.nativeMinimumScale = view.dateLabel.minimumScaleFactor;
         objc_setAssociatedObject(view, &kDKProfileBottomState, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    // 原生日期样式可能随主题变化；每次配置时刷新基线（我们从不改写日期字体本身）。
+    state.dateFont = view.dateLabel.font;
+    state.nativeAdjustsFont = view.dateLabel.adjustsFontSizeToFitWidth;
+    state.nativeMinimumScale = view.dateLabel.minimumScaleFactor;
     state.component = self;
     DKProfileBottomApply(view);
     [view setNeedsLayout];

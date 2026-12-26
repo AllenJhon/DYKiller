@@ -10,15 +10,23 @@ static const char *DKFilterUnqualified(const char *type) {
 }
 
 static BOOL DKFilterTypeMatches(const char *actual, const char *expected) {
+    if (!actual || !expected) return NO;
     actual = DKFilterUnqualified(actual);
     // 对象可带类名或 block 编码；显式指针仍须匹配整个指针类型。
-    return !strcmp(expected, "@") ? *actual == '@' : !strcmp(actual, expected);
+    if (!strcmp(expected, "@")) return *actual == '@';
+    // BOOL 在不同宿主版本编码为 B(_Bool) 或 c(char)，安装校验与 DKFilterBool 一致地接受两种。
+    if (!strcmp(expected, "B")) return !strcmp(actual, "B") || !strcmp(actual, "c");
+    return !strcmp(actual, expected);
 }
 
 BOOL DKFilterMethod(Class cls, SEL selector, const char *returnType, NSArray<NSString *> *arguments) {
     Method method = cls ? class_getInstanceMethod(cls, selector) : NULL;
-    if (!method) return NO;
-    NSMethodSignature *signature = [NSMethodSignature signatureWithObjCTypes:method_getTypeEncoding(method)];
+    const char *encoding = method ? method_getTypeEncoding(method) : NULL;
+    if (!encoding) return NO;
+    NSMethodSignature *signature = nil;
+    @try { signature = [NSMethodSignature signatureWithObjCTypes:encoding]; }
+    @catch (__unused NSException *exception) { return NO; }
+    if (!signature) return NO;
     if (signature.numberOfArguments != arguments.count + 2
         || !DKFilterTypeMatches(signature.methodReturnType, returnType)) return NO;
     for (NSUInteger i = 0; i < arguments.count; i++) {

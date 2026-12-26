@@ -11,7 +11,11 @@ static const NSInteger kDKFriendRecommendCardType = 8;
 static atomic_uint_fast64_t gDKRemovedRecommendCards;
 
 static BOOL DKIsFriendRecommendCard(id card) {
-    if (![card isKindOfClass:%c(AWEConcernCardModel)] || ![card respondsToSelector:@selector(type)]) return NO;
+    // 每张卡都查类名太贵；缓存类对象，查不到时不缓存 nil 以便迟到加载后重试。
+    static Class concernClass;
+    if (!concernClass) concernClass = NSClassFromString(@"AWEConcernCardModel");
+    if (!concernClass || ![card isKindOfClass:concernClass]
+        || ![card respondsToSelector:@selector(type)]) return NO;
     if ([(AWEConcernCardModel *)card type] != kDKFriendRecommendCardType) return NO;
     AWEAwemeModel *aweme = [card respondsToSelector:@selector(aweme)] ? [(AWEConcernCardModel *)card aweme] : nil;
     return [aweme respondsToSelector:@selector(friendRecommendCard)] && [aweme friendRecommendCard] != nil;

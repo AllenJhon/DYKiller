@@ -218,11 +218,15 @@ static AWEIMBottomTipsContainerView *DKTipsContainerOf(UIView *view) {
 // 不透明底清成透明时必须一并清 opaque，否则该区域的渲染结果未定义。
 static void DKTipsClearFill(UIView *view) {
     if (!view || !DKTipsColorOpaque(view.backgroundColor)) return;
-    if (!objc_getAssociatedObject(view, &kFillColorKey)) {
+    // 宿主换了不透明底色时更新恢复基线；opaque 基线只在首次接管时记。
+    if (![objc_getAssociatedObject(view, &kFillColorKey) isEqual:view.backgroundColor]) {
+        BOOL first = objc_getAssociatedObject(view, &kFillColorKey) == nil;
         objc_setAssociatedObject(view, &kFillColorKey,
                                  view.backgroundColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(view, &kFillOpaqueKey,
-                                 @(view.opaque), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (first) {
+            objc_setAssociatedObject(view, &kFillOpaqueKey,
+                                     @(view.opaque), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
     }
     view.backgroundColor = UIColor.clearColor;
     view.opaque = NO;
@@ -233,8 +237,12 @@ static void DKTipsRestoreFill(UIView *view) {
     UIColor *color = objc_getAssociatedObject(view, &kFillColorKey);
     if (!color) return;
     NSNumber *opaque = objc_getAssociatedObject(view, &kFillOpaqueKey);
-    view.backgroundColor = color;
-    if (opaque) view.opaque = opaque.boolValue;
+    // 宿主已写入新底色时保留新色，只在仍为清除态时写回基线。
+    if (!view.backgroundColor || [view.backgroundColor isEqual:UIColor.clearColor]
+        || [view.backgroundColor isEqual:color]) {
+        view.backgroundColor = color;
+        if (opaque) view.opaque = opaque.boolValue;
+    }
     objc_setAssociatedObject(view, &kFillColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(view, &kFillOpaqueKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }

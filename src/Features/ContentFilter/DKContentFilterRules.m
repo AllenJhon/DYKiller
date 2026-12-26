@@ -83,9 +83,8 @@ static BOOL DKFilterIsRecommended(id model, DKFilterSource source, DKFilterCount
 }
 
 // 客户端插入的特殊卡没有页面批次来源，只按模型来源确认首页推荐。按业务号所属类别的开关判定；
-// 业务号不是字符串时交给宿主。
+// 业务号缺失或不是字符串时按头文件契约归 Other，只由总开关（Other 位）覆盖。
 DKFilterInsertDecision DKFilterSpecialCardInsert(id businessID, id model, DKFilterConfig config) {
-    if (![businessID isKindOfClass:NSString.class]) return DKFilterInsertKeep;
     if (!(config.removeCards & DKFilterCardBit(DKFilterCardKindForBusiness(businessID)))) return DKFilterInsertKeep;
     id refer = DKFilterObject(model, @selector(referString));
     if (![refer isKindOfClass:NSString.class] || ![refer length]) return DKFilterInsertUnknownSource;
@@ -112,13 +111,14 @@ id DKFilterApplyArray(id array, DKFilterConfig config, DKFilterSource source,
     NSUInteger index = 0;
     DKFilterCardKind kind = DKFilterCardOther;
     for (id model in original) {
-        DKFilterAdReason reason = DKFilterAdModel(model);
-        if (reason && ads) {
+        DKFilterAdReason reason = ads ? DKFilterAdModel(model) : DKFilterAdNone;
+        if (reason) {
             [removed addIndex:index]; counts.ads++; counts.adReasons |= reason;
         } else if (DKFilterIsClass(model, @"AWEAwemeModel") && recommended
                    && DKFilterIsRecommended(model, source, &counts)) {
-            if (DKFilterIsLive(model)) {
-                if (live) { [removed addIndex:index]; counts.live++; }
+            // 去直播关闭时直播不截断后续规则，继续按音乐/卡片/文章/商家笔记/低赞判定。
+            if (live && DKFilterIsLive(model)) {
+                [removed addIndex:index]; counts.live++;
             } else if (music && DKFilterObject(model, @selector(musicCard))) {
                 [removed addIndex:index]; counts.music++;
             } else if (cards && DKFilterSpecialCard(model, &kind) && (cards & DKFilterCardBit(kind))) {
@@ -127,7 +127,7 @@ id DKFilterApplyArray(id array, DKFilterConfig config, DKFilterSource source,
                 [removed addIndex:index]; counts.articles++;
             } else if (notes && DKFilterIsMerchantNote(model)) {
                 [removed addIndex:index]; counts.merchantNotes++;
-            } else if (likes && !reason) {
+            } else if (likes) {  // 广告不豁免低赞：仅开低赞时同样按点赞判定
                 id statistics = DKFilterObject(model, @selector(statistics));
                 long long count = 0;
                 if (!DKFilterLikeCount(DKFilterObject(statistics, @selector(diggCount)), &count)) counts.unknownLikes++;

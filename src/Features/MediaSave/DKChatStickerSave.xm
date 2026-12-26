@@ -81,6 +81,7 @@ static NSArray *DKChatMenuWithSave(AWEIMCustomMenuComponent *component, NSArray 
     __weak id weakMessage = message;
     __weak UIResponder *weakCell = [cell isKindOfClass:UIResponder.class] ? cell : nil;
     save.willPerformMenuActionSelectorBlock = ^{
+        if (!DKPrefBool(DKKeyMediaSaveChatSticker)) return;
         UIWindowScene *scene = DKPromptSceneForResponder(weakCell);
         AWEIMCustomMenuComponent *strongComponent = weakComponent;
         if ([strongComponent respondsToSelector:@selector(msg_dismissMenu)]) [strongComponent msg_dismissMenu];

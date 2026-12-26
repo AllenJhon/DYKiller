@@ -31,7 +31,8 @@ void DKAdjustAlpha(UIView *view, CGFloat factor) {
     }
 
     if (factor >= 0.9999) {
-        if (applied && base) view.alpha = original;
+        // 宿主在接管期间改过 alpha（current != applied）时只清记录，不写回旧基线冲掉宿主新值。
+        if (applied && base && fabs(current - applied.doubleValue) < 0.005) view.alpha = original;
         objc_setAssociatedObject(view, &kDKAdjustBaseAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(view, &kDKAdjustAppliedAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
@@ -62,7 +63,11 @@ void DKAdjustTransform(UIView *view, CGAffineTransform delta) {
     }
 
     if (DKAdjustTransformEqual(delta, CGAffineTransformIdentity)) {
-        if (appliedValue && baseValue) view.transform = original;
+        // 同 alpha：current != applied 说明宿主改过 transform，只清记录不写回旧基线。
+        if (appliedValue && baseValue
+            && DKAdjustTransformEqual(current, appliedValue.CGAffineTransformValue)) {
+            view.transform = original;
+        }
         objc_setAssociatedObject(view, &kDKAdjustBaseTransformKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(view, &kDKAdjustAppliedTransformKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;

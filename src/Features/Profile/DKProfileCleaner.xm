@@ -1,11 +1,14 @@
 // DKProfileCleaner.xm — 移除个人主页作品空态的发布引导。
 
 #import <UIKit/UIKit.h>
+#import <objc/runtime.h>
 #import <Logos/Logos.h>
 #import "../../Shared/DKKeys.h"
 #import "../../Shared/DKUtils.h"
 #import "../../Headers/DouyinHeaders.h"
 #import "../../Settings/DKSettings.h"
+
+static char kDKProfileGuideHiddenByUsKey;
 
 #pragma mark - Hook 1: 移除作品空态引导
 
@@ -21,8 +24,13 @@
 - (void)configWithUserModel:(id)arg0 context:(id)arg1 {
     %orig;
     if (DKPrefBool(DKKeyProfileHideUGCGuide)) {
+        objc_setAssociatedObject(self.bodyView, &kDKProfileGuideHiddenByUsKey, @YES,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         self.bodyView.hidden = YES;
-    } else {
+    } else if (objc_getAssociatedObject(self.bodyView, &kDKProfileGuideHiddenByUsKey)) {
+        // 只恢复本模块藏起的引导，不覆盖宿主自己的 hidden 状态。
+        objc_setAssociatedObject(self.bodyView, &kDKProfileGuideHiddenByUsKey, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         self.bodyView.hidden = NO;
     }
 }

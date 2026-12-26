@@ -6,6 +6,18 @@
 #import <objc/runtime.h>
 #import <math.h>
 
+// 合理上限：防超大尺寸/帧数解码耗尽内存。
+static const NSUInteger DKMaxImageDimension = 16384;
+static const NSUInteger DKMaxImagePixels = 100 * 1000 * 1000;
+static const NSUInteger DKMaxFrames = 600;
+static const double DKMaxVideoSeconds = 4 * 3600;
+static const double DKMaxAudioSeconds = 2 * 3600;
+
+static BOOL DKDimensionsOK(size_t width, size_t height) {
+    return width > 0 && height > 0 && width <= DKMaxImageDimension && height <= DKMaxImageDimension
+        && width <= DKMaxImagePixels / height;
+}
+
 static NSString *DKBrand(const uint8_t *bytes) {
     return [[NSString alloc] initWithBytes:bytes length:4 encoding:NSASCIIStringEncoding] ?: @"";
 }
@@ -74,7 +86,11 @@ NSString *DKMediaFileExtension(NSURL *file) {
         if ([brand isEqualToString:@"M4A "] || [brand isEqualToString:@"M4B "]) return @"m4a";
         return [brand isEqualToString:@"qt  "] ? @"mov" : @"mp4";
     }
+    if (b[0] == 0xFF && (b[1] & 0xF6) == 0xF0) return @"aac"; // ADTS，先于 MP3 帧同步判定
     if (!memcmp(b, "ID3", 3) || (b[0] == 0xFF && (b[1] & 0xE0) == 0xE0)) return @"mp3";
+    if (!memcmp(b, "fLaC", 4)) return @"flac";
+    if (!memcmp(b, "RIFF", 4) && !memcmp(b + 8, "WAVE", 4)) return @"wav";
+    if (!memcmp(b, "OggS", 4)) return @"ogg";
     return nil;
 }
 
@@ -95,7 +111,65 @@ BOOL DKMediaVideoPlayable(NSURL *file, NSString **codec) {
     if (!description) { if (codec) *codec = @"none"; return NO; }
     NSString *name = DKFourCC(CMFormatDescriptionGetMediaSubType((__bridge CMFormatDescriptionRef)description));
     if (codec) *codec = name;
-    return [@[@"avc1", @"hvc1", @"hev1"] containsObject:name];
+    double seconds = CMTimeGetSeconds(asset.duration);
+    CGSize size = track.naturalSize;
+    BOOL shapeOK = isfinite(seconds) && seconds > 0 && seconds <= DKMaxVideoSeconds
+        && size.width > 0 && size.height > 0 && size.width <= 8192 && size.height <= 8192
+        && size.width * size.height <= 7680.0 * 4320.0
+        && (!isfinite(track.nominalFrameRate) || track.nominalFrameRate <= 240);
+    return shapeOK && [@[@"avc1", @"hvc1", @"hev1"] containsObject:name];
+}
+
+BOOL DKMediaAudioValid(NSURL *file) {
+    NSString *extension = DKMediaFileExtension(file);
+    if (![@[@"m4a", @"mp3", @"aac", @"flac", @"wav", @"ogg"] containsObject:extension ?: @""]) return NO;
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:file options:nil];
+    AVAssetTrack *track = [asset tracksWithMediaType:AVMediaTypeAudio].firstObject;
+    double seconds = CMTimeGetSeconds(asset.duration);
+    return track && track.formatDescriptions.count > 0
+        && isfinite(seconds) && seconds > 0 && seconds <= DKMaxAudioSeconds;
+}
+
+BOOL DKMediaVideoAudioAudible(NSURL *file) {
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:file options:nil];
+    AVAssetTrack *track = [asset tracksWithMediaType:AVMediaTypeAudio].firstObject;
+    if (!track) return NO;
+    NSError *error = nil;
+    AVAssetReader *reader = [AVAssetReader assetReaderWithAsset:asset error:&error];
+    if (!reader) return NO;
+    NSDictionary *settings = @{
+        AVFormatIDKey: @(kAudioFormatLinearPCM),
+        AVLinearPCMBitDepthKey: @16,
+        AVLinearPCMIsFloatKey: @NO,
+        AVLinearPCMIsBigEndianKey: @NO,
+        AVLinearPCMIsNonInterleavedKey: @NO,
+    };
+    AVAssetReaderTrackOutput *output = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:track outputSettings:settings];
+    if (![reader canAddOutput:output]) return NO;
+    [reader addOutput:output];
+    // 只扫前 90 秒：静音轨全零，正常音轨很快越过阈值。
+    double seconds = CMTimeGetSeconds(asset.duration);
+    if (isfinite(seconds) && seconds > 90) reader.timeRange = CMTimeRangeMake(kCMTimeZero, CMTimeMake(90, 1));
+    if (![reader startReading]) return NO;
+    BOOL audible = NO;
+    while (reader.status == AVAssetReaderStatusReading && !audible) {
+        CMSampleBufferRef buffer = [output copyNextSampleBuffer];
+        if (!buffer) break;
+        CMBlockBufferRef block = CMSampleBufferGetDataBuffer(buffer);
+        size_t length = block ? CMBlockBufferGetDataLength(block) : 0;
+        if (length >= 2) {
+            NSMutableData *data = [NSMutableData dataWithLength:length];
+            if (CMBlockBufferCopyDataBytes(block, 0, length, data.mutableBytes) == kCMBlockBufferNoErr) {
+                const int16_t *samples = data.bytes;
+                for (size_t i = 0; i < length / 2; i++) {
+                    if (samples[i] > 64 || samples[i] < -64) { audible = YES; break; }
+                }
+            }
+        }
+        CFRelease(buffer);
+    }
+    [reader cancelReading];
+    return audible;
 }
 
 BOOL DKMediaVideoHasAudio(NSURL *file) {
@@ -153,11 +227,11 @@ static BOOL DKGIFSourceValid(CGImageSourceRef source, size_t frames) {
         || !CFEqual(CGImageSourceGetType(source), (__bridge CFStringRef)UTTypeGIF.identifier)
         || CGImageSourceGetStatus(source) != kCGImageStatusComplete) return NO;
     size_t count = CGImageSourceGetCount(source);
-    if (!frames || count != frames) return NO;
+    if (!frames || count != frames || count > DKMaxFrames) return NO;
     NSDictionary *options = @{(__bridge NSString *)kCGImageSourceShouldCacheImmediately: @YES};
     for (size_t i = 0; i < count; i++) {
         CGImageRef image = CGImageSourceCreateImageAtIndex(source, i, (__bridge CFDictionaryRef)options);
-        BOOL valid = image && CGImageGetWidth(image) && CGImageGetHeight(image)
+        BOOL valid = image && DKDimensionsOK(CGImageGetWidth(image), CGImageGetHeight(image))
             && CGImageSourceGetStatusAtIndex(source, i) == kCGImageStatusComplete;
         if (image) CGImageRelease(image);
         if (!valid) return NO;
@@ -173,6 +247,24 @@ BOOL DKMediaGIFValid(NSURL *file) {
     BOOL valid = DKGIFSourceValid(source, frames);
     if (source) CFRelease(source);
     return valid;
+}
+
+BOOL DKMediaImageValid(NSURL *file) {
+    DKMediaFileType type = DKMediaSniff(file);
+    if (!DKMediaIsImageType(type)) return NO;
+    if (type == DKMediaFileGIF) return DKMediaGIFValid(file);
+    CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)file, NULL);
+    if (!source) return NO;
+    size_t count = CGImageSourceGetCount(source);
+    BOOL ok = count > 0 && count <= DKMaxFrames && CGImageSourceGetStatus(source) == kCGImageStatusComplete;
+    CGImageRef image = ok ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL;
+    ok = ok && image && DKDimensionsOK(CGImageGetWidth(image), CGImageGetHeight(image))
+        && CGImageSourceGetStatusAtIndex(source, 0) == kCGImageStatusComplete;
+    if (image) CFRelease(image);
+    CFRelease(source);
+    // 多帧/WebP 须能实际转出 GIF/PNG，否则视为损坏换候选。
+    if (ok && (count > 1 || type == DKMediaFileWebP)) ok = DKMediaPhotoData(file, type, NULL).length > 0;
+    return ok;
 }
 
 @protocol DKHEIFAnimationDecoder <NSObject>
@@ -220,11 +312,13 @@ NSData *DKMediaGIFData(NSURL *file) {
     CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)file, NULL);
     if (!source) return nil;
     size_t count = CGImageSourceGetCount(source);
+    if (!count || count > DKMaxFrames) { CFRelease(source); return nil; }
     BOOL heif = count > 1 && DKMediaSniff(file) == DKMediaFileHEIF;
     // HEIF 动画沿用宿主的逐帧解码器，读取完整画面及帧时长。
     id<DKHEIFAnimationDecoder> decoder = heif ? DKHEIFDecoder(file) : nil;
     if (heif && (!decoder || decoder.imageCount < 2)) { CFRelease(source); return nil; }
     if (decoder) count = decoder.imageCount;
+    if (!count || count > DKMaxFrames) { CFRelease(source); return nil; }
     NSDictionary *properties = CFBridgingRelease(CGImageSourceCopyProperties(source, NULL));
     NSNumber *loops = properties[(__bridge NSString *)kCGImagePropertyWebPDictionary][(__bridge NSString *)kCGImagePropertyWebPLoopCount]
         ?: properties[(__bridge NSString *)kCGImagePropertyPNGDictionary][(__bridge NSString *)kCGImagePropertyAPNGLoopCount]
@@ -239,7 +333,10 @@ NSData *DKMediaGIFData(NSURL *file) {
     for (size_t i = 0; i < count; i++) {
         @autoreleasepool {
             CGImageRef image = decoder ? [decoder copyImageAtIndex:i] : CGImageSourceCreateImageAtIndex(source, i, NULL);
-            if (!image) break;
+            if (!image || !DKDimensionsOK(CGImageGetWidth(image), CGImageGetHeight(image))) {
+                if (image) CGImageRelease(image);
+                break;
+            }
             double delay = decoder ? [decoder frameDelayAtIndex:i] : DKFrameDelay(source, i);
             if (!isfinite(delay) || delay <= 0) delay = 0.1;
             NSDictionary *frameProps = @{(__bridge NSString *)kCGImagePropertyGIFDictionary: @{(__bridge NSString *)kCGImagePropertyGIFDelayTime: @(delay)}};
@@ -263,6 +360,11 @@ NSData *DKMediaPNGData(NSURL *file) {
     CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)file, NULL);
     if (!source) return nil;
     CGImageRef image = CGImageSourceCreateImageAtIndex(source, 0, NULL);
+    if (image && !DKDimensionsOK(CGImageGetWidth(image), CGImageGetHeight(image))) {
+        CGImageRelease(image);
+        CFRelease(source);
+        return nil;
+    }
     NSMutableData *data = [NSMutableData data];
     CGImageDestinationRef destination = image ? CGImageDestinationCreateWithData((__bridge CFMutableDataRef)data, (__bridge CFStringRef)UTTypePNG.identifier, 1, NULL) : NULL;
     BOOL ok = NO;

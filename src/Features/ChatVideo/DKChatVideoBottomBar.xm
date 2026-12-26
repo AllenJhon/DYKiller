@@ -30,6 +30,12 @@ static void DKApplyBarBackground(UIView *view, BOOL clear) {
             objc_setAssociatedObject(view, &kBarOrigOpaqueKey,
                                      @(view.opaque),
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        } else if (view.backgroundColor
+                   && ![view.backgroundColor isEqual:[UIColor clearColor]]
+                   && (orig == [NSNull null] || ![orig isEqual:view.backgroundColor])) {
+            // 宿主在清除期间换了底色：以新色为恢复基线。
+            objc_setAssociatedObject(view, &kBarOrigBGKey, view.backgroundColor,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         if (![view.backgroundColor isEqual:[UIColor clearColor]]) {
             view.backgroundColor = [UIColor clearColor];
@@ -39,9 +45,15 @@ static void DKApplyBarBackground(UIView *view, BOOL clear) {
     }
 
     if (orig) {
-        view.backgroundColor = (orig == [NSNull null]) ? nil : (UIColor *)orig;
-        NSNumber *opaque = objc_getAssociatedObject(view, &kBarOrigOpaqueKey);
-        if (opaque) view.opaque = opaque.boolValue;
+        // 宿主已写入新底色时保留新色，只在仍为清除态时写回基线。
+        UIColor *current = view.backgroundColor;
+        BOOL cleared = !current || [current isEqual:[UIColor clearColor]]
+            || (orig != [NSNull null] && [current isEqual:(UIColor *)orig]);
+        if (cleared) {
+            view.backgroundColor = (orig == [NSNull null]) ? nil : (UIColor *)orig;
+            NSNumber *opaque = objc_getAssociatedObject(view, &kBarOrigOpaqueKey);
+            if (opaque) view.opaque = opaque.boolValue;
+        }
         objc_setAssociatedObject(view, &kBarOrigBGKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(view, &kBarOrigOpaqueKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -111,7 +123,9 @@ static BOOL DKViewFillsSuperview(UIView *view) {
 // 不透明底色画在内层铺满父视图的纯 UIView 上；已接管视图优先按标记复用。
 static UIView *DKBarFillView(UIView *root, NSUInteger depth) {
     for (UIView *subview in root.subviews) {
-        if (objc_getAssociatedObject(subview, &kBarOrigBGKey)) return subview;
+        // 已接管视图仍须可见且铺满父视图；结构变化后改找新的填充层。
+        if (objc_getAssociatedObject(subview, &kBarOrigBGKey)
+            && !subview.hidden && DKViewFillsSuperview(subview)) return subview;
         if (!subview.hidden
             && object_getClass(subview) == [UIView class]
             && DKViewFillsSuperview(subview)

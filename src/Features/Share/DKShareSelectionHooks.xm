@@ -1,6 +1,7 @@
 // DKShareSelectionHooks.xm — 分享评论选人后的状态同步与发送按钮布局入口。
 #import "DKShareSelectionHooks.h"
 #import "DKGlassGuard.h"
+#import <mach-o/dyld.h>
 #import <objc/runtime.h>
 #import <stdlib.h>
 #import <string.h>
@@ -84,20 +85,34 @@ NSString *DKShareSelectionHooksStatus(void) {
 %end
 %end
 
-%ctor {
+static void DKShareSelectionInstall(void) {
     if (!DKGlassOSAvailable()) return;
-    gSelectionSectionClass = NSClassFromString(@"AWEIMShareImpl.ShareCommentHorizontalSectionController");
-    if (gSelectionSectionClass
-        && class_getInstanceMethod(gSelectionSectionClass,
-            @selector(createAdditionTextAndAppendToViewHierarchyWithShareContactList:))
-        && class_getInstanceMethod(gSelectionSectionClass,
-            @selector(shareContactList:stateDidChangeFromState:toState:))) {
-        %init(DKShareSelectionSectionHooks, DKShareCommentSelectionSection = gSelectionSectionClass);
-    } else {
-        gSelectionSectionClass = Nil;
+    if (!gSelectionSectionClass) {
+        Class cls = NSClassFromString(@"AWEIMShareImpl.ShareCommentHorizontalSectionController");
+        if (cls
+            && class_getInstanceMethod(cls,
+                @selector(createAdditionTextAndAppendToViewHierarchyWithShareContactList:))
+            && class_getInstanceMethod(cls,
+                @selector(shareContactList:stateDidChangeFromState:toState:))) {
+            gSelectionSectionClass = cls;
+            %init(DKShareSelectionSectionHooks, DKShareCommentSelectionSection = cls);
+        }
     }
-    gSendButtonClass = DKShareFindSendButtonClass();
-    if (gSendButtonClass) {
-        %init(DKShareSendButtonLayoutHooks, DKShareAdditionTextButton = gSendButtonClass);
+    if (!gSendButtonClass) {
+        gSendButtonClass = DKShareFindSendButtonClass();
+        if (gSendButtonClass) {
+            %init(DKShareSendButtonLayoutHooks, DKShareAdditionTextButton = gSendButtonClass);
+        }
     }
+}
+
+// AWEIMShareImpl 可能晚于插件加载；新映像出现时在主队列重试安装（各组只装一次）。
+static void DKShareSelectionImageAdded(const struct mach_header *header, intptr_t slide) {
+    if (gSelectionSectionClass && gSendButtonClass) return;
+    dispatch_async(dispatch_get_main_queue(), ^{ DKShareSelectionInstall(); });
+}
+
+%ctor {
+    DKShareSelectionInstall();
+    if (DKGlassOSAvailable()) _dyld_register_func_for_add_image(DKShareSelectionImageAdded);
 }

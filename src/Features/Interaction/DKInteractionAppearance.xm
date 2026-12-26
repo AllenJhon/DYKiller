@@ -259,6 +259,11 @@ static BOOL DKInteractionStackClaimsPoint(UIView *container, CGPoint point, UIEv
         UIView *hit = [sibling hitTest:[sibling convertPoint:point fromView:container] withEvent:event];
         if (!hit) continue;
         if (![sibling isKindOfClass:stackClass] || !DKInteractionIsRightStack((AWEElementStackView *)sibling)) return NO;
+        // 贴边时 hitTest 返回栈本身（吞按钮误触、点小条展开），让位判定也要认它，
+        // 否则进度条扩展区盖住小条底部、点不展开。
+        if (hit == sibling && DKInteractionTuckIsTucked()) {
+            return CGRectContainsPoint(sibling.bounds, [sibling convertPoint:point fromView:container]);
+        }
         NSMutableArray<UIView *> *targets = [NSMutableArray array];
         DKInteractionCollectClickTargets(sibling, targets);
         DKInteractionCollectMute(sibling, targets);
@@ -279,6 +284,7 @@ void DKInteractionAppearanceRefresh(void) {
         return;
     }
     for (AWEElementStackView *stack in gDKInteractionStacks.allObjects) {
+        if (!stack.window) continue;
         [stack setNeedsLayout];
         [stack layoutIfNeeded];
     }

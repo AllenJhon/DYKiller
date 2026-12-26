@@ -25,7 +25,15 @@ static UIView *DKCleanViewValue(id object, NSString *key) {
 }
 
 static BOOL DKCleanIsKind(id object, NSString *className) {
-    Class cls = NSClassFromString(className);
+    static NSMutableDictionary<NSString *, Class> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionary]; });
+    Class cls;
+    @synchronized (cache) { cls = cache[className]; }
+    if (!cls) {
+        cls = NSClassFromString(className);
+        if (cls) @synchronized (cache) { cache[className] = cls; }
+    }
     return cls && [object isKindOfClass:cls];
 }
 
@@ -89,11 +97,27 @@ static NSString *DKCleanAnchorKey(UIView *row) {
     NSString *name = DKCleanString(info, @"name");
     if ([name isEqualToString:@"openplatform_anchor"]) {
         NSString *extra = DKCleanString(info, @"extra");
-        NSData *data = [extra dataUsingEncoding:NSUTF8StringEncoding];
-        id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-        id base = [json isKindOfClass:NSDictionary.class] ? json[@"base"] : nil;
-        if ([base isKindOfClass:NSDictionary.class]
-            && [base[@"client_key"] isEqual:@"aw7c4z4ej0o3efzd"]) return DKKeyPlaybackJianyingMode;
+        // 每轮 layout 都会走到这里；extra 未变时复用上次 JSON 解析结果。
+        static NSString *cachedExtra;
+        static BOOL cachedJianying;
+        static NSObject *cacheLock;
+        static dispatch_once_t cacheOnce;
+        dispatch_once(&cacheOnce, ^{ cacheLock = [NSObject new]; });
+        BOOL jianying;
+        @synchronized (cacheLock) {
+            if (extra && [extra isEqualToString:cachedExtra]) {
+                jianying = cachedJianying;
+            } else {
+                NSData *data = [extra dataUsingEncoding:NSUTF8StringEncoding];
+                id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+                id base = [json isKindOfClass:NSDictionary.class] ? json[@"base"] : nil;
+                jianying = [base isKindOfClass:NSDictionary.class]
+                    && [base[@"client_key"] isEqual:@"aw7c4z4ej0o3efzd"];
+                cachedExtra = [extra copy];
+                cachedJianying = jianying;
+            }
+        }
+        if (jianying) return DKKeyPlaybackJianyingMode;
     }
     return name ? map[name] : nil;
 }

@@ -72,7 +72,12 @@ static BOOL DKCollapseCommentShowing(void);
             _pendingDirection = 1;
         } else if (effectiveY >= kDKExpandDistance) {
             _pendingDirection = -1;
+        } else if (ended) {
+            // 松手以最终位移（含速度投影）为准：拖过阈值又拖回原位松手不执行旧方向。
+            _pendingDirection = 0;
         }
+    } else if (ended) {
+        _pendingDirection = 0;
     }
     if (!ended || _pendingDirection == 0) return;
     BOOL swipeUp = _pendingDirection > 0;
@@ -308,8 +313,8 @@ void DKTabBarCollapseRestoreHide(UIView *view) {
     objc_setAssociatedObject(view, &kDKCollapseHideAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(view, &kDKCollapseHideInteractionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     view.userInteractionEnabled = savedInteraction ? savedInteraction.boolValue : YES;
-    // 保存时若正赶上抖音把视图设为透明（淡入/清屏/复用过渡），恢复到 0 会让文案永久消失。
-    DKCollapseFadeTo(view, savedAlpha.doubleValue > 0.01 ? savedAlpha.doubleValue : 1.0);
+    // 恢复保存值本身：抖音本来透明的元素恢复后仍透明，不强制写 1 变常驻可见。
+    DKCollapseFadeTo(view, savedAlpha.doubleValue);
 }
 
 void DKTabBarCollapseApplyInfoVisibility(UIView *view) {
@@ -332,12 +337,15 @@ void DKTabBarCollapseApplyInfoVisibility(UIView *view) {
         // 永久隐藏直接压到 0 不淡出：新视频的视图首次布局就被拦住，不闪现；
         // 定时隐藏保留淡出效果。
         if (permanentlyHidden) {
+            [view.layer removeAllAnimations];
             view.alpha = 0;
         } else {
             DKCollapseFadeTo(view, 0);
         }
-    } else if (view.alpha > 0.01) {
-        // 刷视频复用或抖音重排时可能把 alpha 写回，隐藏期直接压住，避免闪现。
+    } else {
+        // 隐藏期无条件重申：抖音可能只把 alpha 或 userInteractionEnabled 单独写回，
+        // 只查 alpha 会留下看不见但挡点击的元素；先停动画防淡入动画把 alpha 写回。
+        if (view.alpha > 0.01) [view.layer removeAllAnimations];
         view.alpha = 0;
         view.userInteractionEnabled = NO;
     }
@@ -481,7 +489,8 @@ static void DKAutoTuckFire(void) {
             && (gDKKeyboardVisible || gDKAutoTuckDeferrals < 3));
     if (!barVisible) gDKAutoTuckDeferrals = 0;
     if (blocked) {
-        gDKAutoTuckDeferrals++;
+        // 键盘硬阻挡不计数，避免污染面板封顶。
+        if (!gDKKeyboardVisible) gDKAutoTuckDeferrals++;
         DKAutoTuckSchedule();
         return;
     }

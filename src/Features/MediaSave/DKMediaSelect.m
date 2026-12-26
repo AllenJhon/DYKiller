@@ -13,6 +13,10 @@ NSArray<NSString *> *DKSelectCleanURLs(NSArray *urls) {
     for (id value in DKArray(urls)) {
         NSString *url = DKString(value);
         if (!url.length || [url containsString:@"watermark=1"] || [out containsObject:url]) continue;
+        NSURL *parsed = [NSURL URLWithString:url];
+        // 仅 https、无内嵌凭据；下载器还会再校验并限制重定向。
+        if (![parsed.scheme.lowercaseString isEqualToString:@"https"] || !parsed.host.length
+            || parsed.user.length || parsed.password.length) continue;
         [out addObject:url];
     }
     return out;
@@ -169,6 +173,13 @@ NSArray<DKMediaSaveItem *> *DKSelectAlbumItems(NSDictionary *aweme, BOOL all) {
         DKMediaSaveItem *item = DKSelectAlbumEntry(DKDict(entries[DKSelectAlbumCurrentIndex(aweme)]));
         if (item) [out addObject:item];
     }
+    // 图文里的视频/实况项带上作品音乐，保存时一并合并（纯图片项不带）。
+    NSArray<DKMediaCandidate *> *music = DKSelectPlainCandidates(DKDict(aweme[@"music"])[@"urls"], @"music");
+    if (music.count) {
+        for (DKMediaSaveItem *item in out) {
+            if (item.kind == DKMediaKindVideo || item.kind == DKMediaKindLivePhoto) item.music = music;
+        }
+    }
     return out;
 }
 
@@ -182,6 +193,7 @@ DKMediaSaveItem *DKSelectAwemeMain(NSDictionary *aweme) {
         if (cover.count) {
             DKMediaSaveItem *item = [DKMediaSaveItem itemWithKind:DKMediaKindLivePhoto primary:cover];
             item.paired = videos;
+            item.music = DKSelectPlainCandidates(DKDict(aweme[@"music"])[@"urls"], @"music");
             return item;
         }
     }
@@ -237,7 +249,8 @@ NSArray<DKMediaSaveItem *> *DKSelectCommentItems(NSDictionary *comment, NSIntege
 }
 
 BOOL DKSelectCommentHasMedia(NSDictionary *comment) {
-    return DKArray(comment[@"images"]).count > 0 || DKArray(comment[@"videos"]).count > 0;
+    // 以实际可选出的保存项为准：无可用 URL 的评论媒体不接管原生保存。
+    return DKSelectCommentItems(comment, -1).count > 0;
 }
 
 DKMediaSaveItem *DKSelectStickerItem(NSArray<NSArray *> *urlGroups) {

@@ -141,9 +141,24 @@ static Class DKMediaInputClass(void) {
     return cls;
 }
 
+// 精确类名匹配（不含子类）：缓存 Class 后指针比较，layout 扫描里不再逐个生成类名字符串。
+static BOOL DKMediaIsExactClass(id object, NSString *className) {
+    static NSMutableDictionary<NSString *, Class> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionary]; });
+    Class cls;
+    @synchronized (cache) { cls = cache[className]; }
+    if (!cls) {
+        cls = NSClassFromString(className);
+        if (cls) @synchronized (cache) { cache[className] = cls; }
+    }
+    return cls ? [object class] == cls
+               : [NSStringFromClass([object class]) isEqualToString:className];
+}
+
 static BOOL DKMediaViewContainsClass(UIView *view, NSString *className, NSUInteger depth) {
     if (!view || depth > 12) return NO;
-    if ([NSStringFromClass(view.class) isEqualToString:className]) return YES;
+    if (DKMediaIsExactClass(view, className)) return YES;
     for (UIView *subview in view.subviews) {
         if (DKMediaViewContainsClass(subview, className, depth + 1)) return YES;
     }
@@ -152,7 +167,7 @@ static BOOL DKMediaViewContainsClass(UIView *view, NSString *className, NSUInteg
 
 static UIView *DKMediaDescendantNamed(UIView *view, NSString *className, NSUInteger depth) {
     if (!view || depth > 12) return nil;
-    if ([NSStringFromClass(view.class) isEqualToString:className]) return view;
+    if (DKMediaIsExactClass(view, className)) return view;
     for (UIView *subview in view.subviews) {
         UIView *match = DKMediaDescendantNamed(subview, className, depth + 1);
         if (match) return match;
@@ -166,7 +181,7 @@ static void DKMediaCollectControllersNamed(UIViewController *controller,
                                            NSUInteger depth) {
     if (!controller || depth > 12) return;
     for (UIViewController *child in controller.childViewControllers) {
-        if ([NSStringFromClass(child.class) isEqualToString:className]) [output addObject:child];
+        if (DKMediaIsExactClass(child, className)) [output addObject:child];
         DKMediaCollectControllersNamed(child, className, output, depth + 1);
     }
 }
@@ -256,7 +271,7 @@ static void DKMediaApplyInteractionControls(AWECommentMediaFeedViewController *c
 }
 
 static BOOL DKMediaGradientMatchesEdge(UIView *view, BOOL top) {
-    if (![NSStringFromClass(view.class) isEqualToString:@"AWEGradientView"]) return NO;
+    if (!DKMediaIsExactClass(view, @"AWEGradientView")) return NO;
     UIView *parent = view.superview;
     if (!parent) return NO;
 
@@ -278,7 +293,7 @@ static BOOL DKMediaGradientMatchesEdge(UIView *view, BOOL top) {
 static void DKMediaApplyChromeGradients(UIView *view) {
     if (!view) return;
     for (UIView *subview in view.subviews) {
-        if ([NSStringFromClass(subview.class) isEqualToString:@"AWEGradientView"]) {
+        if (DKMediaIsExactClass(subview, @"AWEGradientView")) {
             if (DKMediaGradientMatchesEdge(subview, YES) || DKMediaGradientMatchesEdge(subview, NO)) {
                 DKMediaSuppressView(subview);
             } else {
@@ -408,10 +423,14 @@ static void DKMediaApplyCollectionState(AWECommentMediaFeedViewController *contr
     BOOL sizeChanged = !wasExpanded || !lastSizeValue
         || !DKMediaSizesClose(lastSizeValue.CGSizeValue, targetSize);
 
-    objc_setAssociatedObject(collection, &kDKMediaCollectionExpandedKey,
-                             @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(collection, &kDKMediaCollectionSizeKey,
-                             [NSValue valueWithCGSize:targetSize], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!wasExpanded) {
+        objc_setAssociatedObject(collection, &kDKMediaCollectionExpandedKey,
+                                 @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (sizeChanged) {
+        objc_setAssociatedObject(collection, &kDKMediaCollectionSizeKey,
+                                 [NSValue valueWithCGSize:targetSize], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     objc_setAssociatedObject(controller, &kDKMediaNativeReanchorKey,
                              nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     // 尺寸变化后回卷到 currentIndex；目标页尚无数据时保留标记，下次布局再试，成功即清除。
@@ -461,7 +480,7 @@ static void DKMediaApplyControllerState(AWECommentMediaFeedViewController *contr
 
 static BOOL DKMediaIsPreviewCarrier(UIView *view) {
     if ([view isKindOfClass:UIImageView.class]) return YES;
-    return [NSStringFromClass(view.class) isEqualToString:@"PHLivePhotoView"];
+    return DKMediaIsExactClass(view, @"PHLivePhotoView");
 }
 
 static void DKMediaApplyImageCellState(AWECommentMediaFeedImageCell *cell) {
@@ -507,9 +526,12 @@ static void DKMediaApplyImageCellState(AWECommentMediaFeedImageCell *cell) {
 - (void)viewDidLayoutSubviews {
     BOOL outerSuppress = gDKMediaSuppressAdaptiveLayout;
     gDKMediaSuppressAdaptiveLayout = DKCommentMediaCleanerEnabled();
-    DKMediaPresentNativeFrame(self);
-    %orig;
-    gDKMediaSuppressAdaptiveLayout = outerSuppress;
+    @try {
+        DKMediaPresentNativeFrame(self);
+        %orig;
+    } @finally {
+        gDKMediaSuppressAdaptiveLayout = outerSuppress;
+    }
     [gDKMediaControllers addObject:self];
     DKMediaApplyControllerState(self);
 }

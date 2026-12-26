@@ -31,10 +31,14 @@ static void DKClearFeedNowPlaying(void) {
         managers = gDKFeedNowPlayingManagers.allObjects;
     }
     gDKClearingFeedNowPlaying = YES;
-    for (AWEFeedBackgroundPlayManager *manager in managers) {
-        if ([manager respondsToSelector:@selector(clearNowPlayingInfo)]) [manager clearNowPlayingInfo];
+    @try {
+        for (AWEFeedBackgroundPlayManager *manager in managers) {
+            if ([manager respondsToSelector:@selector(clearNowPlayingInfo)]) [manager clearNowPlayingInfo];
+        }
+    } @finally {
+        // 宿主抛异常时标志不能 stuck，否则后续 Now Playing 拦截被永久绕过。
+        gDKClearingFeedNowPlaying = NO;
     }
-    gDKClearingFeedNowPlaying = NO;
 
     AWENowPlayingInfoCenter *center = [%c(AWENowPlayingInfoCenter) defaultCenter];
     AWEPlayVideoForegroundRemoteControlManager *foreground = [%c(AWEPlayVideoForegroundRemoteControlManager) sharedInstance];

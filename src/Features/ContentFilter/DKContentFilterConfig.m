@@ -70,6 +70,7 @@ DKFilterConfig DKFilterCurrentConfig(void) {
 }
 
 id DKFilterWithBatch(id (^work)(void)) {
+    if (!work) return nil;
     DKFilterConfig config = DKFilterCurrentConfig();
     DKFilterBatch batch = {config};
     void *previous = pthread_getspecific(gDKBatchKey);

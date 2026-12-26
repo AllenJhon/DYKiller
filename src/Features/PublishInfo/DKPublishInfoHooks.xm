@@ -35,6 +35,8 @@ static char kDKPublishStateKey;
 // 原生「标签宽 = 行宽」约束；文字更长时加大常量向右延伸，恢复原生时写回。
 @property (nonatomic, weak) NSLayoutConstraint *widthConstraint;
 @property (nonatomic) CGFloat baseWidthConstant;
+@property (nonatomic) CGFloat appliedWidthConstant;
+@property (nonatomic) BOOL hasAppliedWidth;
 @property (nonatomic, strong) DKPublishPartColor *timeColor;
 @property (nonatomic, strong) DKPublishPartColor *locationColor;
 @end
@@ -91,6 +93,7 @@ static NSString *DKPublishTimeText(double seconds) {
         formatter.timeZone = NSTimeZone.localTimeZone;
         formatter.dateFormat = @"yyyy-MM-dd HH:mm:ss";
     });
+    formatter.timeZone = NSTimeZone.localTimeZone; // 时区变化后不沿用旧值
     return [formatter stringFromDate:[NSDate dateWithTimeIntervalSince1970:seconds]];
 }
 
@@ -137,7 +140,7 @@ static void DKAppendPart(NSMutableAttributedString *line, NSString *text, NSArra
     if (colors.count) {
         CGFloat start = ceil(line.size.width);
         CGFloat width = ceil([text sizeWithAttributes:@{ NSFontAttributeName: font }].width);
-        color = DKColorSchemeRender(colors, start, MAX(1, width), scale);
+        color = DKColorSchemeRender(colors, start, MAX(1, width), scale) ?: baseColor;
     }
     [line appendAttributedString:[[NSAttributedString alloc] initWithString:text attributes:@{
         NSFontAttributeName: font, NSForegroundColorAttributeName: color,
@@ -196,8 +199,7 @@ static NSLayoutConstraint *DKPublishWidthConstraint(UILabel *label) {
 // 可用宽度（行坐标）：右界取交互层右缘或右侧垂直重叠可见元素行的左缘，并扣减左侧栈左边距。
 static CGFloat DKPublishAvailableWidth(UILabel *label) {
     static Class stackClass;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ stackClass = NSClassFromString(@"AWEElementStackView"); });
+    if (!stackClass) stackClass = NSClassFromString(@"AWEElementStackView"); // 查不到不缓存
     UIView *row = label.superview;
     UIView *stack = row.superview;
     UIView *root = stack.superview;
@@ -231,16 +233,29 @@ static void DKPublishFitWidth(UILabel *label, DKPublishInfoState *state) {
         state.widthConstraint = constraint;
         state.baseWidthConstant = constraint.constant;
     }
+    // 宿主在接管期间改了约束常量：以当前值为新的原生基线。
+    if (state.hasAppliedWidth && constraint.constant != state.appliedWidthConstant
+        && constraint.constant != state.baseWidthConstant) {
+        state.baseWidthConstant = constraint.constant;
+    }
     CGFloat nativeWidth = CGRectGetWidth(label.superview.bounds) + state.baseWidthConstant;
     CGFloat needed = ceil(label.attributedText.size.width);
     CGFloat constant = state.baseWidthConstant;
     if (needed > nativeWidth) constant += MAX(0, MIN(needed, DKPublishAvailableWidth(label)) - nativeWidth);
     if (constraint.constant != constant) constraint.constant = constant;
+    state.appliedWidthConstant = constant;
+    state.hasAppliedWidth = YES;
 }
 
 static void DKPublishRestoreWidth(DKPublishInfoState *state) {
     NSLayoutConstraint *constraint = state.widthConstraint;
-    if (constraint && constraint.constant != state.baseWidthConstant) constraint.constant = state.baseWidthConstant;
+    // 宿主已改写常量时保留宿主值，只还原仍是我们写入的值。
+    if (constraint && state.hasAppliedWidth
+        && constraint.constant == state.appliedWidthConstant
+        && constraint.constant != state.baseWidthConstant) {
+        constraint.constant = state.baseWidthConstant;
+    }
+    state.hasAppliedWidth = NO;
 }
 
 // 对齐当前作品：首次记下原生标签样式并登记；换作品时清掉配色，重新取原生的显示判定。
@@ -259,7 +274,12 @@ static DKPublishInfoState *DKPublishSync(AWEPlayInteractionTimestampElement *ele
         state.model = model;
         state.timeColor = nil;
         state.locationColor = nil;
-        state.nativeActive = DKNativeActive(element, model);
+    }
+    // 原生激活判定随页面上下文变化，同一作品也要重算；未接管时同步原生标签样式基线。
+    state.nativeActive = DKNativeActive(element, model);
+    if (!state.applied) {
+        state.baseFont = element.timestampLabel.font;
+        state.baseColor = element.timestampLabel.textColor;
     }
     return state;
 }
@@ -285,7 +305,7 @@ static BOOL DKPublishApply(AWEPlayInteractionTimestampElement *element, DKPublis
 }
 
 void DKPublishInfoApplyStack(UIView *stack) {
-    if (!DKPublishInfoWanted()) return;
+    if (!stack || !DKPublishInfoWanted()) return;
     for (AWEPlayInteractionTimestampElement *element in gDKPublishElements.allObjects) {
         DKPublishInfoState *state = DKPublishState(element);
         UILabel *label = element.timestampLabel;

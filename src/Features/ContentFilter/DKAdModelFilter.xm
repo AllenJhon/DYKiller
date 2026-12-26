@@ -2,11 +2,33 @@
 #import "DKContentFilter.h"
 #import "DouyinHeaders.h"
 
+// 专用广告模型字典若只有否定/空值（如 {"is_ad":"false"}、{"aweme_raw_ad":"0"}），不算广告载荷。
+static BOOL DKFilterDedicatedPayload(id raw) {
+    if (![raw isKindOfClass:NSDictionary.class]) return NO;
+    for (id value in [raw allValues]) {
+        if ([value isKindOfClass:NSString.class]) {
+            NSString *text = [[value stringByTrimmingCharactersInSet:
+                NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
+            if (text.length && ![@[@"0", @"0.0", @"-0", @"false", @"none", @"null", @"no", @"off",
+                                    @"nil", @"undefined", @"{}", @"[]"] containsObject:text]) return YES;
+        } else if ([value isKindOfClass:NSNumber.class]) {
+            if ([value doubleValue] != 0) return YES;
+        } else if ([value isKindOfClass:NSData.class]) {
+            if ([value length] > 0) return YES;
+        } else if ([value isKindOfClass:NSDictionary.class] || [value isKindOfClass:NSArray.class]) {
+            if ([value count] > 0) return YES;
+        } else if (value && value != NSNull.null) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 static BOOL DKFilterRejectModel(id result, id raw, NSString *entry, BOOL dedicated) {
     if (!result || !DKFilterCurrentConfig().removeAds) return NO;
     DKFilterEntry(entry, result);
     DKFilterAdReason reason = DKFilterAdModel(result) | DKFilterAdRaw(raw);
-    if (dedicated && [raw isKindOfClass:NSDictionary.class] && [raw count]) reason |= DKFilterAdPayload;
+    if (dedicated && DKFilterDedicatedPayload(raw)) reason |= DKFilterAdPayload;
     if (!reason) return NO;
     DKFilterRecordAd(reason);
     return YES;

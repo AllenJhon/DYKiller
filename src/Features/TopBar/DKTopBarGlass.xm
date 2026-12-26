@@ -10,12 +10,14 @@
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import "DouyinHeaders.h"
+#import <math.h>
 #import <objc/runtime.h>
 
 static char kDKTopBarGlassStateKey;
 static char kDKTopBarGlassCapsuleKey;
 static char kDKTopBarGlassCircleKey;
 static char kDKTopBarGlassConfigOriginalKey;
+static char kDKTopBarGlassConfigAppliedKey;
 static char kDKTopBarGlassCopyKey;
 
 static const CGFloat kDKTopBarGlassCircleHitOutset = 4.0;
@@ -45,14 +47,27 @@ static void DKTopBarGlassSetConfig(AWEHPTopTabCTAItemLayoutConfig *config, const
 static void DKTopBarGlassApplySlot(AWEHPTopBarCTAItemView *item, CGFloat leftPadding, CGFloat rightPadding, CGFloat rightMargin) {
     AWEHPTopTabCTAItemLayoutConfig *config = item.config;
     if (!config) return;
-    if (!objc_getAssociatedObject(config, &kDKTopBarGlassConfigOriginalKey)) {
-        NSArray *original = @[ @(config.leftMargin), @(config.leftPadding), @(config.rightPadding), @(config.rightMargin) ];
-        objc_setAssociatedObject(config, &kDKTopBarGlassConfigOriginalKey, original, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSArray<NSNumber *> *applied = objc_getAssociatedObject(config, &kDKTopBarGlassConfigAppliedKey);
+    NSArray<NSNumber *> *current = @[ @(config.leftMargin), @(config.leftPadding),
+                                      @(config.rightPadding), @(config.rightMargin) ];
+    BOOL hostChanged = applied && ![current isEqual:applied];
+    if (!objc_getAssociatedObject(config, &kDKTopBarGlassConfigOriginalKey) || hostChanged) {
+        // 宿主在接管期间改了槽位配置：以当前值为新的恢复基线。
+        objc_setAssociatedObject(config, &kDKTopBarGlassConfigOriginalKey, current,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     const CGFloat values[4] = { 0.0, leftPadding, rightPadding, rightMargin };
     if (fabs(config.leftMargin - values[0]) < 0.01 && fabs(config.leftPadding - values[1]) < 0.01
-        && fabs(config.rightPadding - values[2]) < 0.01 && fabs(config.rightMargin - values[3]) < 0.01) return;
+        && fabs(config.rightPadding - values[2]) < 0.01 && fabs(config.rightMargin - values[3]) < 0.01) {
+        objc_setAssociatedObject(config, &kDKTopBarGlassConfigAppliedKey,
+                                 @[ @(values[0]), @(values[1]), @(values[2]), @(values[3]) ],
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
     DKTopBarGlassSetConfig(config, values);
+    objc_setAssociatedObject(config, &kDKTopBarGlassConfigAppliedKey,
+                             @[ @(values[0]), @(values[1]), @(values[2]), @(values[3]) ],
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [item updateConfig:config];
 }
 
@@ -63,6 +78,7 @@ static void DKTopBarGlassRestoreSlot(AWEHPTopBarCTAItemView *item) {
     const CGFloat values[4] = { original[0].doubleValue, original[1].doubleValue, original[2].doubleValue, original[3].doubleValue };
     DKTopBarGlassSetConfig(config, values);
     objc_setAssociatedObject(config, &kDKTopBarGlassConfigOriginalKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(config, &kDKTopBarGlassConfigAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [item updateConfig:config];
 }
 
@@ -147,7 +163,7 @@ static void DKTopBarGlassSync(AWEFeedTopBarContainer *container) API_AVAILABLE(i
     if (syncing.boolValue) return;
     AWEFeedMultiTabSegmentedControl *control = container.segmentControlView;
     UIScrollView *scrollView = control.multiTabSegmentedControlScollWrapperView;
-    if (!control || !scrollView) return;
+    if (!control || !scrollView || CGRectGetWidth(container.bounds) <= 0) return;
     objc_setAssociatedObject(container, &kDKTopBarGlassStateKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     // 布局由外向内，此时内容宽度与频道条 frame 可能还是旧值。
@@ -194,6 +210,8 @@ static void DKTopBarGlassSync(AWEFeedTopBarContainer *container) API_AVAILABLE(i
 }
 
 static void DKTopBarGlassSetRefreshTip(AWEFeedContainerViewController *controller, CGFloat progress) API_AVAILABLE(ios(26.0)) {
+    if (!isfinite(progress)) progress = 0.0;
+    progress = fmin(1.0, fmax(0.0, progress));
     AWEFeedTopBarContainer *container = controller.topBarContainer;
     CGFloat tipWidth = controller.refreshLabelV2.intrinsicContentSize.width + kDKTopBarGlassRefreshTipPadding * 2.0;
     [DKTopBarGlassCapsule(container.segmentControlView) setRefreshTipProgress:progress

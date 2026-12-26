@@ -9,6 +9,7 @@
 #import <objc/runtime.h>
 
 static char kDKProfileHeaderCellKey;
+static char kDKProfileHeaderCellStateKey;
 // 弱表（头部 VM、cell），只在主线程读写。
 static NSHashTable *gDKProfileHeaderViewModels;
 static NSHashTable<UICollectionViewCell *> *gDKProfileHeaderCells;
@@ -62,7 +63,18 @@ static void DKProfileHeaderApplyCell(UICollectionViewCell *cell) {
 
 // 只给自己主页上的 cell 记设置键；没有记号的一律按「显示」处理。
 static void DKProfileHeaderTrackCell(UICollectionViewCell *cell, NSString *key, BOOL mine) {
-    objc_setAssociatedObject(cell, &kDKProfileHeaderCellKey, mine ? key : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSString *effective = mine ? key : nil;
+    DKDisplayMode mode = effective ? DKPrefDisplayMode(effective) : DKDisplayModeShow;
+    CGSize size = cell.contentView.bounds.size;
+    // 键、档位、尺寸都没变时跳过重复登记与 mask 重挂（布局回调很频繁）。
+    NSArray *state = objc_getAssociatedObject(cell, &kDKProfileHeaderCellStateKey);
+    if (state && [state[0] isEqual:effective ?: [NSNull null]]
+        && [state[1] integerValue] == mode
+        && CGSizeEqualToSize([state[2] CGSizeValue], size)) return;
+    objc_setAssociatedObject(cell, &kDKProfileHeaderCellStateKey,
+                             @[ effective ?: [NSNull null], @(mode), [NSValue valueWithCGSize:size] ],
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(cell, &kDKProfileHeaderCellKey, effective, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!gDKProfileHeaderCells) gDKProfileHeaderCells = [NSHashTable weakObjectsHashTable];
     [gDKProfileHeaderCells addObject:cell];
     DKProfileHeaderApplyCell(cell);

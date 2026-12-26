@@ -3,7 +3,7 @@
 #import "DouyinHeaders.h"
 
 static BOOL DKFilterBatchEnabled(DKFilterConfig config) {
-    return config.lowLikes || config.removeLive || config.removeAds || config.removeMusic
+    return (config.lowLikes && config.minimumLikes > 0) || config.removeLive || config.removeAds || config.removeMusic
         || config.removeCards || config.removeArticles || config.removeMerchantNotes;
 }
 

@@ -45,7 +45,12 @@ static BOOL DKUnreadBadgeRemoved(UIView *badge) {
 static UIView *DKUnreadBadgeApply(DUXBadge *badge) {
     UIView *container = nil;
     NSString *key = DKUnreadBadgeRegion(badge, &container);
-    if (!key) return nil;
+    if (!key) {
+        // 红点被移到三处区域之外：交还宿主 hidden，避免永久藏起。
+        NSNumber *hostHidden = objc_getAssociatedObject(badge, &kDKUnreadBadgeHostHiddenKey);
+        if (hostHidden) badge.hidden = hostHidden.boolValue;
+        return nil;
+    }
     if (!gDKUnreadBadges) gDKUnreadBadges = [NSHashTable weakObjectsHashTable];
     [gDKUnreadBadges addObject:badge];
 

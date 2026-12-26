@@ -12,10 +12,7 @@ static const CGFloat kDKSignatureTolerance = 0.5;
 
 static Class DKMergeClass(void) {
     static Class cls;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        cls = NSClassFromString(@"AWEDPlayerViewController_Merge");
-    });
+    if (!cls) cls = NSClassFromString(@"AWEDPlayerViewController_Merge"); // 查不到不缓存，迟到加载后重试
     return cls;
 }
 
@@ -172,10 +169,7 @@ static UIColor *DKPlayerBackdropColor(AWEPlayVideoViewController *controller) {
 
 static Class DKRichContentContainerClass(void) {
     static Class cls;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        cls = NSClassFromString(@"RichContentContainerViewController");
-    });
+    if (!cls) cls = NSClassFromString(@"RichContentContainerViewController"); // 查不到不缓存，迟到加载后重试
     return cls;
 }
 
@@ -250,16 +244,19 @@ static BOOL DKApplyVerticalStretch(
     CGFloat scaleY = (targetBottom - top) / height;
     if (scaleY <= 1.0 + 1e-4) return NO;
 
-    NSValue *baseline = objc_getAssociatedObject(view, baselineKey);
+    NSArray<NSValue *> *record = objc_getAssociatedObject(view, baselineKey);
+    NSValue *baseline = record.firstObject;
     if (!baseline) {
         if (!CGAffineTransformIsIdentity(view.transform)) return NO;
         baseline = [NSValue valueWithCGAffineTransform:view.transform];
-        objc_setAssociatedObject(view, baselineKey, baseline,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
     CGAffineTransform transform = CGAffineTransformMake(
         1.0, 0.0, 0.0, scaleY, 0.0, (height / 2.0) * (scaleY - 1.0));
+    // 同时记下我们写入的 transform，还原时据此判断宿主是否已改写。
+    objc_setAssociatedObject(view, baselineKey,
+                             @[ baseline, [NSValue valueWithCGAffineTransform:transform] ],
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!CGAffineTransformEqualToTransform(view.transform, transform)) {
         view.transform = transform;
     }
@@ -270,15 +267,17 @@ static BOOL DKApplyVerticalStretch(
 static BOOL DKApplyVerticalLift(UIView *view, const void *baselineKey, CGFloat lift) {
     if (!view || lift <= kDKSignatureTolerance) return NO;
 
-    NSValue *baseline = objc_getAssociatedObject(view, baselineKey);
+    NSArray<NSValue *> *record = objc_getAssociatedObject(view, baselineKey);
+    NSValue *baseline = record.firstObject;
     if (!baseline) {
         if (!CGAffineTransformIsIdentity(view.transform)) return NO;
         baseline = [NSValue valueWithCGAffineTransform:view.transform];
-        objc_setAssociatedObject(view, baselineKey, baseline,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
     CGAffineTransform transform = CGAffineTransformMakeTranslation(0.0, -lift);
+    objc_setAssociatedObject(view, baselineKey,
+                             @[ baseline, [NSValue valueWithCGAffineTransform:transform] ],
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!CGAffineTransformEqualToTransform(view.transform, transform)) {
         view.transform = transform;
     }
@@ -286,12 +285,22 @@ static BOOL DKApplyVerticalLift(UIView *view, const void *baselineKey, CGFloat l
 }
 
 static void DKRestoreTransformBaseline(UIView *view, const void *baselineKey) {
-    NSValue *baseline = objc_getAssociatedObject(view, baselineKey);
-    if (!baseline) return;
-
-    view.transform = baseline.CGAffineTransformValue;
+    id record = objc_getAssociatedObject(view, baselineKey);
+    if (!record) return;
     objc_setAssociatedObject(view, baselineKey, nil,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if ([record isKindOfClass:NSArray.class]) {
+        NSValue *baseline = ((NSArray *)record).firstObject;
+        NSValue *applied = ((NSArray *)record).count > 1 ? ((NSArray *)record)[1] : nil;
+        // 宿主在接管后改写了 transform 时保留宿主值，不用基线覆盖。
+        if (applied && !CGAffineTransformEqualToTransform(view.transform, applied.CGAffineTransformValue)
+            && !CGAffineTransformEqualToTransform(view.transform, baseline.CGAffineTransformValue)) {
+            return;
+        }
+        view.transform = baseline.CGAffineTransformValue;
+    } else if ([record isKindOfClass:NSValue.class]) {
+        view.transform = ((NSValue *)record).CGAffineTransformValue;
+    }
 }
 
 // 仅解除阻挡图文溢出的裁剪层，未开启裁剪的不接管。
@@ -317,10 +326,7 @@ static void DKRestoreRichOverflow(UIView *view) {
 
 static Class DKKnowledgeGradientClass(void) {
     static Class cls;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        cls = NSClassFromString(@"AWEKnowledgeGradientView");
-    });
+    if (!cls) cls = NSClassFromString(@"AWEKnowledgeGradientView"); // 查不到不缓存，迟到加载后重试
     return cls;
 }
 
@@ -380,8 +386,7 @@ static void DKSyncKnowledgeGradientStretch(UIView *gradient) {
 // 请求图文集合视图重新布局，由其布局回调同步居中、裁剪与贴底压暗。
 static void DKInvalidateRichCollections(UIView *root) {
     static Class collectionCls;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ collectionCls = NSClassFromString(@"AWEStoryContainerCollectionView"); });
+    if (!collectionCls) collectionCls = NSClassFromString(@"AWEStoryContainerCollectionView"); // 查不到不缓存，迟到加载后重试
     for (UIView *child in root.subviews) {
         if (collectionCls && [child isKindOfClass:collectionCls]) {
             [child setNeedsLayout];
@@ -529,6 +534,9 @@ void DKHUDStatusBarCoverSync(UIViewController *interaction) {
 
 - (void)layoutSubviews {
     %orig;
+    // 功能全关且无接管记录时直接返回，避免每个渐变视图布局都走祖先链查找。
+    if (!DKVideoFullscreenOn() && !DKCommentFreezeOn()
+        && !objc_getAssociatedObject(self, &kDKVideoGradientTransformKey)) return;
 
     // 视频：容器高度超出父视图时，将未贴底的压暗拉伸至底边。
     AWEDPlayerViewController_Merge *merge = DKMergeForView(self);
@@ -559,10 +567,7 @@ void DKHUDStatusBarCoverSync(UIViewController *interaction) {
 
 static Class DKGradientClass(void) {
     static Class cls;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        cls = NSClassFromString(@"AWEGradientView");
-    });
+    if (!cls) cls = NSClassFromString(@"AWEGradientView"); // 查不到不缓存，迟到加载后重试
     return cls;
 }
 
@@ -742,10 +747,7 @@ NSString *DKRichBottomGradientStats(UIView *collectionView) {
 
 static Class DKLivePreStreamContainerClass(void) {
     static Class cls;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        cls = NSClassFromString(@"AWELivePreStream4LayerContainerView");
-    });
+    if (!cls) cls = NSClassFromString(@"AWELivePreStream4LayerContainerView"); // 查不到不缓存，迟到加载后重试
     return cls;
 }
 

@@ -212,6 +212,8 @@ static void DKNotePairGlass(DKChatGlassStore *store, UIView *carrier, DKNoteTopB
     if (state.primary && primary) {
         NSInteger from = [old indexOfObjectIdenticalTo:state.primary];
         NSInteger to = [middle indexOfObjectIdenticalTo:primary];
+        // 主槽位不在新旧中部列表里时跳过对齐交接，退场/入场逻辑照常处理。
+        if (!old.count || !middle.count || from == NSNotFound || to == NSNotFound) goto unpaired;
         NSInteger last = MIN((NSInteger)old.count - from, (NSInteger)middle.count - to);
         for (NSInteger offset = -MIN(from, to); offset < last; offset++) {
             DKNoteTopBarSlot *outgoing = old[from + offset];
@@ -222,6 +224,7 @@ static void DKNotePairGlass(DKChatGlassStore *store, UIView *carrier, DKNoteTopB
             }
         }
     }
+unpaired:
     for (DKNoteTopBarSlot *slot in exits) {
         DKNoteTopBarSlot *nearest = DKNoteNearestSlot(slot, layout);
         if (nearest) [store retireGlassFor:slot.view toFrame:nearest.frame];

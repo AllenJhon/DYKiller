@@ -137,14 +137,15 @@ static NSString *DKDefaultText(DKSettingsValue *value, id normalized, BOOL brief
         NSMutableArray<DKBackupChange *> *visible = [NSMutableArray array];
         NSMutableArray<NSString *> *restart = [NSMutableArray array];
         for (DKBackupChange *change in changes) {
-            if (!change.visible) continue;
-            [visible addObject:change];
-            if (change.entry.needsRestart) [restart addObject:change.entry.title];
+            // 图片计数按全部存值变化算：文案相同（都显示「已自定义」）的图片替换也要计入。
             [change.entry.values enumerateObjectsUsingBlock:^(DKSettingsValue *value, NSUInteger index, __unused BOOL *stop) {
                 if (value.kind != DKSettingsValueKindImage || [change.oldValues[index] isEqual:change.values[index]]) return;
                 if ([change.values[index] isKindOfClass:NSData.class]) self->_replacedImages++;
                 else self->_clearedImages++;
             }];
+            if (!change.visible) continue;
+            [visible addObject:change];
+            if (change.entry.needsRestart) [restart addObject:change.entry.title];
         }
         _visibleChanges = [visible copy];
         _restartTitles = [restart copy];

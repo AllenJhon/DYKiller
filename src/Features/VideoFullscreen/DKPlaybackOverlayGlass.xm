@@ -12,6 +12,7 @@
 @property (nonatomic, strong) DKGlassFlexView *glass;
 @property (nonatomic) BOOL originalClips;
 @property (nonatomic) BOOL clear;
+@property (nonatomic) BOOL interactive;
 @property (nonatomic) UIUserInterfaceStyle style;
 @end
 @implementation DKPlaybackGlassState
@@ -63,9 +64,11 @@ static void DKPlaybackGlassSync(UIView *host, CGRect frame, BOOL enabled, BOOL i
     if (state.glass.superview != host) [host insertSubview:state.glass atIndex:0];
     host.clipsToBounds = NO;
     if (!CGRectEqualToRect(state.glass.frame, frame)) state.glass.frame = frame;
-    if (fresh || state.clear != clear || state.style != style) {
+    if (fresh || state.clear != clear || state.style != style || state.interactive != interactive) {
         state.clear = clear;
         state.style = style;
+        state.interactive = interactive;
+        state.glass.flexSourceView = interactive ? host : nil;
         state.glass.overrideUserInterfaceStyle = style;
         UIGlassEffect *effect = [UIGlassEffect effectWithStyle:
             clear ? UIGlassEffectStyleClear : UIGlassEffectStyleRegular];
@@ -87,8 +90,8 @@ static void DKPureTransportGlassSync(UIView *toolbar) API_AVAILABLE(ios(26.0)) {
     CGRect content = CGRectNull;
     CGFloat height = 0.0;
     if (enabled) {
-        Class buttonClass = NSClassFromString(@"AFDRoundRectangleButton");
-        Class boxClass = NSClassFromString(@"AFDRoundRectangleBoxView");
+        static Class buttonClass; if (!buttonClass) buttonClass = NSClassFromString(@"AFDRoundRectangleButton");
+        static Class boxClass; if (!boxClass) boxClass = NSClassFromString(@"AFDRoundRectangleBoxView");
         // 原生盒子内的退出 / 倍速单独保留；直属按钮构成中间播放控制组。
         for (UIView *item in toolbar.subviews) {
             if (item.hidden || item.alpha <= 0.01 || CGRectIsEmpty(item.bounds)) continue;
@@ -117,7 +120,7 @@ static UIView *DKPureToolbarForButton(UIView *button) {
 }
 
 static void DKPureGlassLayoutPage(UIViewController *page) API_AVAILABLE(ios(26.0)) {
-    Class boxClass = NSClassFromString(@"AFDRoundRectangleBoxView");
+    static Class boxClass; if (!boxClass) boxClass = NSClassFromString(@"AFDRoundRectangleBoxView");
     for (UIView *toolbar in page.viewIfLoaded.subviews) {
         for (UIView *item in toolbar.subviews) {
             if (![item isKindOfClass:boxClass]) continue;
@@ -152,8 +155,8 @@ static void DKSpeedGlassSync(AFDFastSpeedView *view) API_AVAILABLE(ios(26.0)) {
 void DKPlaybackOverlayGlassRefresh(void) {
     if (!DKGlassOSAvailable()) return;
     if (@available(iOS 26.0, *)) {
-        Class speedClass = NSClassFromString(@"AFDFastSpeedView");
-        Class boxClass = NSClassFromString(@"AFDRoundRectangleBoxView");
+        static Class speedClass; if (!speedClass) speedClass = NSClassFromString(@"AFDFastSpeedView");
+        static Class boxClass; if (!boxClass) boxClass = NSClassFromString(@"AFDRoundRectangleBoxView");
         for (UIView *host in gDKPlaybackGlassHosts.allObjects) {
             if ([host isKindOfClass:speedClass]) DKSpeedGlassSync((AFDFastSpeedView *)host);
             else if ([host isKindOfClass:boxClass]) DKPureGlassSync((AFDRoundRectangleBoxView *)host);

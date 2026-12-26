@@ -26,6 +26,7 @@ static const NSUInteger kDKMaxExportFiles = 8000;
 @property (nonatomic, strong) NSMutableArray<NSDictionary *> *errors;
 @property (nonatomic, assign) BOOL criticalFailed;
 @property (nonatomic, assign) NSUInteger droppedFiles;
+@property (nonatomic, strong) NSMutableSet<NSString *> *createdDirectories;
 @end
 
 @implementation DKExportSink
@@ -35,6 +36,7 @@ static const NSUInteger kDKMaxExportFiles = 8000;
         _rootDir = [rootDir copy];
         _files = [NSMutableArray array];
         _errors = [NSMutableArray array];
+        _createdDirectories = [NSMutableSet set];
     }
     return self;
 }
@@ -54,13 +56,16 @@ static NSString *DKSafeFileName(NSString *name) {
     if (!name.length) return @"Unknown";
     NSCharacterSet *bad = [NSCharacterSet characterSetWithCharactersInString:@"/\\?%*|\"<>:"];
     NSString *safe = [[name componentsSeparatedByCharactersInSet:bad] componentsJoinedByString:@"_"];
+    // ".." / "." 不是合法文件名（会指向目录本身），逐个点替换掉。
+    while ([safe hasPrefix:@"."]) safe = [@"_" stringByAppendingString:[safe substringFromIndex:1]];
     return safe.length ? safe : @"Unknown";
 }
 
 static NSString *DKUniqueFileStem(NSString *name) {
     NSString *safe = DKSafeFileName(name);
-    if (safe.length > 160) {
-        NSRange range = [safe rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, 160)];
+    // 文件名上限是 255 字节不是字符：160 个 CJK 字符 = 480 字节，写文件必失败。
+    while (safe.length > 0 && [safe lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 120) {
+        NSRange range = [safe rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, safe.length - 1)];
         safe = [safe substringWithRange:range];
     }
     NSData *utf8 = [(name ?: @"") dataUsingEncoding:NSUTF8StringEncoding] ?: NSData.data;
@@ -70,7 +75,7 @@ static NSString *DKUniqueFileStem(NSString *name) {
         hash ^= bytes[i];
         hash *= 1099511628211ULL;
     }
-    return [NSString stringWithFormat:@"%@-%08llx", safe, (unsigned long long)(hash & 0xffffffffULL)];
+    return [NSString stringWithFormat:@"%@-%016llx", safe, (unsigned long long)hash];
 }
 
 static void DKRecordError(DKExportSink *sink,
@@ -97,10 +102,15 @@ static BOOL DKWriteData(DKExportSink *sink, NSString *relativePath, NSData *data
     NSString *path = [sink.rootDir stringByAppendingPathComponent:relativePath];
     NSError *writeError = nil;
     NSString *directory = path.stringByDeletingLastPathComponent;
-    BOOL ok = data && [NSFileManager.defaultManager createDirectoryAtPath:directory
-                                              withIntermediateDirectories:YES
-                                                               attributes:nil
-                                                                    error:&writeError];
+    // 同一目录只建一次：类头文件可达数千个，逐个 createDirectory 是纯浪费。
+    BOOL ok = data != nil;
+    if (ok && ![sink.createdDirectories containsObject:directory]) {
+        ok = [NSFileManager.defaultManager createDirectoryAtPath:directory
+                                      withIntermediateDirectories:YES
+                                                       attributes:nil
+                                                            error:&writeError];
+        if (ok) [sink.createdDirectories addObject:directory];
+    }
     if (ok) ok = [data writeToFile:path options:NSDataWritingAtomic error:&writeError];
     if (ok) {
         [sink.files addObject:path];
@@ -247,9 +257,12 @@ DKDebugExportResult *DKDebugCreateExport(DKDebugExportContext *context,
 
     NSString *state = mode == DKDebugExportModeAudio ? (context.audioCapture.declaredState ?: @"unknown") : @"";
     NSString *suffix = state.length ? [NSString stringWithFormat:@"-%@", DKSafeFileName(state)] : @"";
-    NSString *rootName = [NSString stringWithFormat:@"DYKiller-Debug-%@%@-%@-%lld",
+    // 带 UUID：同秒两次导出（或与上次残留同名）时，旧代码的 removeItemAtPath
+    // 会删掉另一份正在用的工作目录/zip。
+    NSString *rootName = [NSString stringWithFormat:@"DYKiller-Debug-%@%@-%@-%lld-%@",
                           DKModeName(mode), suffix, NSBundle.mainBundle.bundleIdentifier ?: @"Aweme",
-                          (long long)NSDate.date.timeIntervalSince1970];
+                          (long long)NSDate.date.timeIntervalSince1970,
+                          [NSUUID.UUID.UUIDString substringToIndex:8]];
     NSString *temporary = NSTemporaryDirectory();
     NSString *rootDir = [temporary stringByAppendingPathComponent:rootName];
     NSString *zipPath = [temporary stringByAppendingPathComponent:[rootName stringByAppendingString:@".zip"]];
@@ -292,7 +305,7 @@ DKDebugExportResult *DKDebugCreateExport(DKDebugExportContext *context,
             @"status": sink.criticalFailed ? @"critical-failure"
                      : (sink.droppedFiles ? @"truncated"
                      : (sink.errors.count ? @"complete-with-recoverable-errors" : @"complete")),
-            @"fileCount": @(sink.files.count),
+            @"fileCount": @(sink.files.count + 1), // +1 是 manifest.json 本身
             @"fileLimit": @(kDKMaxExportFiles),
             @"truncated": @(sink.droppedFiles > 0),
             @"droppedFiles": @(sink.droppedFiles),

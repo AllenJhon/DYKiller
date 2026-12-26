@@ -14,6 +14,7 @@ id DKSearchCleanPageConfig(id config);
 NSDictionary *DKSearchCleanGlobalProps(NSDictionary *props, NSString *url);
 void DKSearchInstallNativeHooks(void);
 void DKSearchInstallCameraHooks(void);
+void DKSearchInstallFooterHooks(void);
 NSDictionary *DKSearchCleanStatus(void);
 
 #ifdef __cplusplus

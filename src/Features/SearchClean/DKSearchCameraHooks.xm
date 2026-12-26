@@ -21,7 +21,8 @@ static UIView *DKSearchExistingCamera(id owner) {
 }
 
 static void DKSearchApplyCamera(UIView *view) {
-    DKAdjustFade(view, DKPrefDisplayMode(DKKeySearchCameraMode) == DKDisplayModeHide ? 0.0 : 1.0,
+    // 移除档主要靠许可钩子收拢布局；许可类缺失时淡出兜底，避免入口照常显示。
+    DKAdjustFade(view, DKPrefDisplayMode(DKKeySearchCameraMode) == DKDisplayModeShow ? 1.0 : 0.0,
                  view.bounds.size);
 }
 

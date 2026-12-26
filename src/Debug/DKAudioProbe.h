@@ -59,6 +59,10 @@ NSDictionary *DKAudioProbeSessionSnapshot(void);
 /// AVFoundation / AVFAudio 侧 hook 的非实时事件入口。
 void DKAudioProbeRecordObjectDetails(NSString *name, id object, NSDictionary *details);
 
+/// 事件表是否还有容量收 details。满了之后 hook 应传 nil details 只登记对象，
+/// 不要再白白构造资产描述/会话快照（setRate 这类高频调用尤其明显）。
+BOOL DKAudioProbeShouldRecordDetails(void);
+
 /// 高层 hook 见过且仍存活的播放器/引擎对象；只返回弱引用快照，
 /// 供媒体快照把它们的播放状态一并纳入判定。
 NSArray *DKAudioProbeObservedObjects(void);

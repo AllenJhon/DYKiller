@@ -13,6 +13,7 @@ static NSHashTable *gDKChatUnreadViews;
 static NSHashTable *gDKChatAvatarComponents;
 static NSHashTable *gDKChatGroupBars;
 static char kDKChatUnreadCountKey;
+static char kDKChatUnreadAppliedKey;
 static char kDKChatAvatarNotchKey;
 
 static BOOL DKChatTopRemoved(id component, NSString *key) {
@@ -71,6 +72,7 @@ void DKChatTopCleanRefresh(void) {
 - (void)updateWithCount:(long long)count {
     objc_setAssociatedObject(self, &kDKChatUnreadCountKey, @(count), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     BOOL remove = DKPrefBool(DKKeyChatRemoveUnread) && DKChatInputControllerForPageView(self);
+    objc_setAssociatedObject(self, &kDKChatUnreadAppliedKey, @(remove ? 0 : count), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     %orig(remove ? 0 : count);
     DKChatBackSync(self);
 }
@@ -86,7 +88,12 @@ void DKChatTopCleanRefresh(void) {
     AWEIMNavigationUnreadView *view = (id)%orig;
     if (!view || !DKChatInputController(self)) return view;
     NSNumber *count = objc_getAssociatedObject(view, &kDKChatUnreadCountKey);
-    if (count) [view updateWithCount:count.longLongValue];
+    // naviBarView 是 getter，可能被频繁调用；已施加值与目标一致时不重复 updateWithCount。
+    BOOL removeUnread = DKPrefBool(DKKeyChatRemoveUnread) && DKChatInputControllerForPageView(view);
+    NSNumber *applied = objc_getAssociatedObject(view, &kDKChatUnreadAppliedKey);
+    if (count && (!applied || applied.longLongValue != (removeUnread ? 0 : count.longLongValue))) {
+        [view updateWithCount:count.longLongValue];
+    }
     DKChatBackSync(view);
     if (DKPrefBool(DKKeyChatRemoveBack) && (DKPrefBool(DKKeyChatRemoveUnread) || view.unreadCountView.hidden || view.unreadCountView.alpha <= 0.01)) return nil;
     return view;

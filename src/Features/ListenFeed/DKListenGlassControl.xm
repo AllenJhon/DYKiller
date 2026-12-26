@@ -15,19 +15,28 @@ static const CGFloat kDKListenProgressHeight = 32.0;
 static const CGFloat kDKListenProgressGap = 10.0;    // 时间与滑条的间距
 
 static char kDKListenNativeConstantKey;
+static char kDKListenAppliedConstantKey;
 
 static NSHashTable<AWEListenFeedPlayControlView *> *gDKListenControls;
 
 // 写约束常量并记下原生值；target 为 nil 时写回原生值。
 static void DKListenSetConstant(NSLayoutConstraint *constraint, NSNumber *target) {
     NSNumber *native = objc_getAssociatedObject(constraint, &kDKListenNativeConstantKey);
+    NSNumber *applied = objc_getAssociatedObject(constraint, &kDKListenAppliedConstantKey);
     if (!native) {
         if (!target) return;
+        native = @(constraint.constant);
+        objc_setAssociatedObject(constraint, &kDKListenNativeConstantKey, native, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (applied && constraint.constant != applied.doubleValue
+               && constraint.constant != native.doubleValue) {
+        // 宿主在接管期间改了原生常量：以新值为恢复基线。
         native = @(constraint.constant);
         objc_setAssociatedObject(constraint, &kDKListenNativeConstantKey, native, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     CGFloat value = target ? target.doubleValue : native.doubleValue;
     if (constraint.constant != value) constraint.constant = value;
+    objc_setAssociatedObject(constraint, &kDKListenAppliedConstantKey,
+                             target ? @(value) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!target) objc_setAssociatedObject(constraint, &kDKListenNativeConstantKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
@@ -64,9 +73,12 @@ static void DKListenProgressLayout(AWEListenFeedSideLabelProgressViewV2 *progres
             target = @(centerLine);
         } else if ((first == progress.currentTime || first == progress.remainTime) && attribute == NSLayoutAttributeTop) {
             target = @(-((UILabel *)first).intrinsicContentSize.height * 0.5);
-        } else if (first == progress.progressSlider && DKListenIsLeftEdge(attribute)) {
+        } else if (first == progress.progressSlider && DKListenIsLeftEdge(attribute)
+                   && constraint.secondItem == progress) {
+            // 只改相对进度视图本身的边约束；相对标签的约束不能写绝对边距。
             target = @(leftEdge + timeSlot);
-        } else if (first == progress.progressSlider && DKListenIsRightEdge(attribute)) {
+        } else if (first == progress.progressSlider && DKListenIsRightEdge(attribute)
+                   && constraint.secondItem == progress) {
             target = @(-(rightEdge + timeSlot));
         } else {
             continue;
@@ -185,7 +197,7 @@ static void DKListenSyncProgress(DKChatGlassStore *store, AWEListenFeedPlayContr
 
 API_AVAILABLE(ios(26.0))
 static void DKListenControlRestore(AWEListenFeedPlayControlView *control) {
-    if (![DKChatGlassStore storeForOwner:control create:NO]) return;
+    // store 可能已被别处移除；变换、裁剪与进度约束仍须恢复。
     [DKChatGlassStore removeStoreForOwner:control];
     [DKListenHitLayer removeFromHost:control];
     DKAdjustTransform(control.topRightStackView, CGAffineTransformIdentity);

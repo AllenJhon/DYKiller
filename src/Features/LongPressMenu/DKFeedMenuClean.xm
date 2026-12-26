@@ -45,6 +45,7 @@ static NSArray *DKFeedMenuFilter(NSArray *groups) {
     if (![groups isKindOfClass:NSArray.class] || groups.count == 0) return groups;
 
     NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
+    NSMutableSet<NSString *> *hiddenIDs = [NSMutableSet set];
     NSUInteger total = 0;
     BOOL anyHidden = NO;
     for (id group in groups) {
@@ -54,7 +55,10 @@ static NSArray *DKFeedMenuFilter(NSArray *groups) {
             if (!itemID) continue;
             [entries addObject:@{ DKLongPressMenuFieldID: itemID,
                                   DKLongPressMenuFieldTitle: DKFeedItemTitle(item) ?: itemID }];
-            if (DKLongPressMenuHidden(DKLongPressMenuFeed, itemID)) anyHidden = YES;
+            if (DKLongPressMenuHidden(DKLongPressMenuFeed, itemID)) {
+                anyHidden = YES;
+                [hiddenIDs addObject:itemID];
+            }
         }
     }
     DKLongPressMenuRecord(DKLongPressMenuFeed, entries);
@@ -72,7 +76,7 @@ static NSArray *DKFeedMenuFilter(NSArray *groups) {
         NSArray *items = DKFeedGroupItems(group);
         NSMutableArray *keptItems = [NSMutableArray arrayWithCapacity:items.count];
         for (id item in items) {
-            if (DKLongPressMenuHidden(DKLongPressMenuFeed, DKFeedItemID(item))) removed++;
+            if ([hiddenIDs containsObject:DKFeedItemID(item) ?: @""]) removed++;
             else [keptItems addObject:item];
         }
         kept += keptItems.count;

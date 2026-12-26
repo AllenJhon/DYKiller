@@ -89,13 +89,14 @@ id DKSearchCleanPageConfig(id config) {
 
 NSDictionary *DKSearchCleanGlobalProps(NSDictionary *props, NSString *url) {
     if (![props isKindOfClass:NSDictionary.class]) return props;
+    // 无移除开关时直接返回，避免每次 globalProps 都解析模板 URL。
+    NSSet *hidden = DKSearchHiddenComponents();
+    if (!hidden.count) return props;
     // 按配置内容识别各形态的中间页卡片；growth 模板路径判据并存。
     BOOL growth = DKSearchTemplateMatches(url, @"search_transfer_growth") ||
                   DKSearchTemplateMatches(props[@"originUrl"], @"search_transfer_growth") ||
                   DKSearchTemplateMatches(props[@"resolvedUrl"], @"search_transfer_growth");
     if (!growth && !DKSearchIsMiddlePageProps(props)) return props;
-    NSSet *hidden = DKSearchHiddenComponents();
-    if (!hidden.count) return props;
 
     NSMutableDictionary *result = [props mutableCopy];
     __block BOOL changed = NO;

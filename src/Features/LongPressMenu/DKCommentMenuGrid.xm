@@ -116,6 +116,9 @@ static BOOL DKGridReachesRight(DKGridSlot slot) {
 static id DKCellIvar(UIView *cell, const char *name) {
     Ivar ivar = class_getInstanceVariable(object_getClass(cell), name);
     if (!ivar) return nil;
+    // 只读对象型 ivar；版本变化后同名 ivar 若变成值类型，按对象读会崩溃。
+    const char *type = ivar_getTypeEncoding(ivar);
+    if (!type || type[0] != '@') return nil;
     return (__bridge id)(*(void **)((uint8_t *)(__bridge void *)cell + ivar_getOffset(ivar)));
 }
 

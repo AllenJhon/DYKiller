@@ -10,6 +10,7 @@
 static void DKSearchInstallAvailableHooks(void) {
     DKSearchInstallNativeHooks();
     DKSearchInstallCameraHooks();
+    DKSearchInstallFooterHooks();
 }
 
 static void DKSearchImageAdded(const struct mach_header *header, intptr_t slide) {

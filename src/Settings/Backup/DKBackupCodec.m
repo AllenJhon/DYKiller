@@ -5,6 +5,7 @@
 #import <ImageIO/ImageIO.h>
 #import "DKSVGImage.h"
 #import "DKKeys.h"
+#import "DKSettingsMigration.h"
 
 NSString *const DKBackupErrorDomain = @"DYKiller.Backup";
 const unsigned long long DKBackupMaxFileBytes = 16ULL * 1024 * 1024;
@@ -97,29 +98,92 @@ static NSData *DKOrderedJSON(NSArray<NSArray *> *pairs, NSError **error) {
     return [json dataUsingEncoding:NSUTF8StringEncoding];
 }
 
+// 当前存值里有备份装不下或读不出的内容时返回原因，否则 nil。
+// 导出与拍快照都先过这一关：宁可明确报错，也不生成恢复时会静默丢数据的备份。
+static NSString *DKLossyReason(DKSettingsValue *value, id<DKSettingsStore> store, id current, id normalized) {
+    switch (value.kind) {
+        case DKSettingsValueKindBool:
+        case DKSettingsValueKindInteger:
+        case DKSettingsValueKindColor:
+        case DKSettingsValueKindString:
+            // 存值存在但规范化后变「未设置」：备份恢复会把它清掉，属于有损。
+            if (current == NSNull.null && [store objectForKey:value.key]) return @"存值不合法，备份无法保留";
+            return nil;
+        case DKSettingsValueKindIDSet:
+        case DKSettingsValueKindIntegerMap:
+        case DKSettingsValueKindStringMap: {
+            if (!normalized) return @"条目过多或包含无效条目，备份无法保留";
+            // 前缀下有当前值没收录的键（无效 ID / 值不合法 / 未来版本配置）：备份装不下。
+            NSUInteger represented = [normalized count];
+            NSUInteger raw = 0;
+            for (NSString *key in [store dk_keysWithPrefix:value.key]) {
+                id stored = [store objectForKey:key];
+                // 关的 ID、空名称不算有效条目，不要求进备份；其余键都应被当前值收录。
+                if (value.kind == DKSettingsValueKindIDSet
+                    && !([stored isKindOfClass:NSNumber.class] && [stored boolValue])) continue;
+                if (value.kind == DKSettingsValueKindStringMap
+                    && [stored isKindOfClass:NSString.class]
+                    && [stored stringByTrimmingCharactersInSet:
+                        NSCharacterSet.whitespaceAndNewlineCharacterSet].length == 0) continue;
+                raw++;
+            }
+            return raw > represented ? @"包含备份无法保留的条目" : nil;
+        }
+        case DKSettingsValueKindImage: {
+            NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:value.path error:NULL];
+            if (current == NSNull.null) {
+                return attributes ? @"自定义图片超过大小上限或无法读取，备份无法保留" : nil;
+            }
+            return normalized ? nil : @"自定义图片已损坏或不合规，备份无法保留";
+        }
+    }
+    return nil;
+}
+
 NSData *DKBackupEncode(NSArray<DKBackupEntry *> *entries, id<DKSettingsStore> store,
                        NSDictionary<NSString *, NSString *> *source, NSDate *date,
                        BOOL glassAvailable, NSError **error) {
     NSMutableDictionary *settings = [NSMutableDictionary dictionary];
     NSMutableDictionary *sets = [NSMutableDictionary dictionary];
     NSMutableDictionary *files = [NSMutableDictionary dictionary];
+    NSMutableArray<NSString *> *lossy = [NSMutableArray array];
     for (DKBackupEntry *entry in entries) {
         if (entry.gated && !glassAvailable) continue;
         for (DKSettingsValue *value in entry.values) {
+            // GeoNames 用户名是账号凭据，永不进备份文件（旧备份里有也在解码时剔除）。
+            if ([value.key isEqualToString:DKKeyGeoNamesUsername]) continue;
             id current = [value currentValueInStore:store];
+            NSString *reason = nil;
+            id normalized = [value normalize:current reason:&reason];
+            NSString *lossyReason = DKLossyReason(value, store, current, normalized);
+            if (lossyReason) {
+                NSString *line = [NSString stringWithFormat:@"「%@」%@", entry.title, lossyReason];
+                if (![lossy containsObject:line]) [lossy addObject:line];
+                continue;
+            }
+            // 图片规范化可能重编码超限动图，备份里存规范化后的数据，保证恢复落盘即合规。
+            id encoded = value.kind == DKSettingsValueKindImage ? (normalized ?: NSNull.null) : current;
             switch (value.kind) {
                 case DKSettingsValueKindBool:
                 case DKSettingsValueKindInteger:
                 case DKSettingsValueKindIntegerMap:
                 case DKSettingsValueKindStringMap:
                 case DKSettingsValueKindColor:
-                case DKSettingsValueKindString: settings[value.key] = current; break;
-                case DKSettingsValueKindIDSet: sets[value.key] = current; break;
+                case DKSettingsValueKindString: settings[value.key] = encoded; break;
+                case DKSettingsValueKindIDSet: sets[value.key] = encoded; break;
                 case DKSettingsValueKindImage:
-                    files[value.key] = [current isKindOfClass:NSData.class] ? DKFileRecord(value, current) : NSNull.null;
+                    files[value.key] = [encoded isKindOfClass:NSData.class] ? DKFileRecord(value, encoded) : NSNull.null;
                     break;
             }
         }
+    }
+    if (lossy.count) {
+        if (error) {
+            *error = DKBackupMakeError(DKBackupErrorWriteFailed,
+                [NSString stringWithFormat:@"以下设置无法完整备份，已取消：\n%@",
+                 [lossy componentsJoinedByString:@"\n"]]);
+        }
+        return nil;
     }
 
     NSError *jsonError = nil;
@@ -132,7 +196,28 @@ NSData *DKBackupEncode(NSArray<DKBackupEntry *> *entries, id<DKSettingsStore> st
         @[ @"sets", sets ],
         @[ @"files", files ],
     ], &jsonError);
-    if (!data && error) *error = DKBackupMakeError(DKBackupErrorWriteFailed, @"无法生成备份数据");
+    if (!data) {
+        if (error) *error = DKBackupMakeError(DKBackupErrorWriteFailed, @"无法生成备份数据");
+        return nil;
+    }
+    // 编码后校验大小：超过导入上限的备份导出了也恢复不了，必须在这里拦下。
+    if (data.length > DKBackupMaxFileBytes) {
+        if (error) {
+            *error = DKBackupMakeError(DKBackupErrorTooLarge,
+                [NSString stringWithFormat:@"备份约 %.1f MB，超过 16 MB 上限，无法生成可恢复的备份。请先减小自定义图片后重试",
+                 data.length / 1048576.0]);
+        }
+        return nil;
+    }
+    // 往返校验：自己生成的备份必须能被自己解码。
+    NSError *roundTripError = nil;
+    if (!DKBackupDecode(data, &roundTripError)) {
+        if (error) {
+            *error = DKBackupMakeError(DKBackupErrorWriteFailed,
+                [NSString stringWithFormat:@"备份生成后校验失败：%@", roundTripError.localizedDescription ?: @"未知错误"]);
+        }
+        return nil;
+    }
     return data;
 }
 
@@ -158,10 +243,13 @@ static BOOL DKDepthWithinLimit(NSData *data) {
     return YES;
 }
 
-// 节缺省为空字典；存在则须为字典，键为不超长的字符串，条数不超上限。
+// 节必须存在且为字典，键为不超长的字符串，条数不超上限；缺节视为损坏，不当空备份处理。
 static NSDictionary *DKSection(NSDictionary *root, NSString *name, NSUInteger limit, BOOL *valid) {
     id section = root[name];
-    if (!section) return @{};
+    if (!section) {
+        *valid = NO;
+        return @{};
+    }
     if (![section isKindOfClass:NSDictionary.class] || [section count] > limit) {
         *valid = NO;
         return @{};
@@ -220,6 +308,16 @@ DKBackupDocument *DKBackupDecode(NSData *data, NSError **error) {
         return nil;
     }
 
+    // 未知顶层键意味着格式已变化（应靠 version 区分），不当作可忽略内容静默吞掉。
+    NSSet<NSString *> *knownKeys = [NSSet setWithObjects:
+        @"format", @"version", @"createdAt", @"source", @"settings", @"sets", @"files", nil];
+    for (id key in root) {
+        if (![knownKeys containsObject:key]) {
+            DKFail(error, DKBackupErrorCorrupted);
+            return nil;
+        }
+    }
+
     BOOL valid = YES;
     NSDictionary *settings = DKSection(root, @"settings", kDKMaxSettings, &valid);
     NSDictionary *sets = DKSection(root, @"sets", kDKMaxSets, &valid);
@@ -241,16 +339,10 @@ DKBackupDocument *DKBackupDecode(NSData *data, NSError **error) {
     document.source = source;
     id createdAt = root[@"createdAt"];
     if ([createdAt isKindOfClass:NSString.class]) document.createdAt = [DKDateFormatter() dateFromString:createdAt];
-    NSMutableDictionary *migrated = [settings mutableCopy];
-    NSDictionary *masterModes = @{ DKKeyPlaybackRemoveAllAnchors: DKKeyPlaybackAllAnchorsMode,
-                                  DKKeyPlaybackRemoveAllBottomBars: DKKeyPlaybackAllBottomBarsMode };
-    for (NSString *oldKey in masterModes) {
-        id old = settings[oldKey];
-        if (![old isKindOfClass:NSNumber.class] || ([old integerValue] != 0 && [old integerValue] != 1)) continue;
-        NSString *newKey = masterModes[oldKey];
-        if (!migrated[newKey]) migrated[newKey] = [old boolValue] ? @2 : @0;
-        [migrated removeObjectForKey:oldKey];
-    }
+    // 旧备份迁移与存储迁移共用同一张表：五项布尔开关→模式、文案隐藏开关→时长档位。
+    NSMutableDictionary *migrated = [DKSettingsMigrateLegacySettings(settings) mutableCopy];
+    // 旧备份可能带 GeoNames 用户名：解码即剔除，不进恢复计划与明细。
+    [migrated removeObjectForKey:DKKeyGeoNamesUsername];
     document.settings = migrated;
     document.sets = sets;
 
@@ -293,6 +385,7 @@ DKBackupDocument *DKBackupDefaultsDocument(NSArray<DKBackupEntry *> *entries) {
     NSMutableDictionary *files = [NSMutableDictionary dictionary];
     for (DKBackupEntry *entry in entries) {
         for (DKSettingsValue *value in entry.values) {
+            if ([value.key isEqualToString:DKKeyGeoNamesUsername]) continue;
             switch (value.kind) {
                 case DKSettingsValueKindBool:
                 case DKSettingsValueKindInteger:

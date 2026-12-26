@@ -7,6 +7,9 @@
 
 #import "DKInteractionTuck.h"
 #import "DKInteractionAppearance.h"
+#import "DKGlassGuard.h"
+#import "DKGlassTabBar.h"
+#import "DKTabBarCollapse.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DKUtils.h"
@@ -35,8 +38,23 @@ static BOOL DKInteractionTuckEnabled(void) {
     return [value isKindOfClass:NSNumber.class] ? [value boolValue] : YES;
 }
 
-// 与底栏 DKAutoTuckDelay 同一 key、同一档位映射。
+// 与底栏闲置贴边同门控（老板已定「按照底栏隐藏逻辑处理」）：
+// iOS 26 + iPhone（同 DKCollapseSupported）、动态收缩开启、玻璃底栏激活，缺一不贴边。
+static BOOL DKInteractionTuckSupported(void) {
+    return DKGlassOSAvailable()
+        && UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone;
+}
+
+static BOOL DKInteractionTuckGateOpen(void) {
+    return DKInteractionTuckSupported()
+        && DKTabBarCollapseCurrentSide() != DKTabBarCollapseSideOff
+        && DKGlassTabBarActive();
+}
+
+// 与底栏 DKAutoTuckDelay 同一 key、同一档位映射；秒数 key 在玻璃守卫表内，
+// 低系统不绕过守卫直接读值（守卫已清值，这里再显式判一次）。
 static NSInteger DKInteractionTuckChoice(void) {
+    if (DKGlassIsGatedKey(DKKeyGlassTabBarAutoTuck) && !DKGlassOSAvailable()) return 0;
     id value = [NSUserDefaults.standardUserDefaults objectForKey:DKKeyGlassTabBarAutoTuck];
     return [value isKindOfClass:NSNumber.class] ? [value integerValue] : 2;
 }
@@ -105,7 +123,7 @@ static BOOL DKInteractionTuckBlockedByOverlay(void) {
         UIViewController *controller = DKPlayInteractionControllerForView(stack);
         if ([controller respondsToSelector:@selector(isCommentVCShowing)]
             && [(AWEPlayInteractionViewController *)controller isCommentVCShowing]) return YES;
-        return NO;
+        // 弱表无序，不能只看第一个可见栈就判不阻挡：预加载栈可能排在当前栈前面。
     }
     return NO;
 }
@@ -119,14 +137,16 @@ static BOOL DKInteractionTuckHasVisibleStack(void) {
 
 static void DKInteractionTuckFire(void) {
     gDKInteractionTuckTimer = nil;
-    if (gDKInteractionTucked || !DKInteractionTuckEnabled() || DKInteractionTuckDelay() <= 0) return;
+    if (gDKInteractionTucked || !DKInteractionTuckEnabled() || DKInteractionTuckDelay() <= 0
+        || !DKInteractionTuckGateOpen()) return;
     // 当前没有可见右侧栈（聊天页、清屏等）就不贴边也不空转重试；
     // 回到播放页时 PrepareStack / 切视频信号会重新计时。
     if (!DKInteractionTuckHasVisibleStack()) return;
     // 键盘硬阻挡不封顶；评论/分享等面板判定封顶 3 次，防常驻 presented 导致永不贴边。
     if (DKInteractionTuckBlockedByOverlay()
         && (gDKInteractionKeyboardVisible || gDKInteractionTuckDeferrals < 3)) {
-        gDKInteractionTuckDeferrals++;
+        // 键盘硬阻挡不计数，避免污染面板封顶（键盘收起后计数已满、面板推迟失效）。
+        if (!gDKInteractionKeyboardVisible) gDKInteractionTuckDeferrals++;
         DKInteractionTuckSchedule();
         return;
     }
@@ -138,7 +158,8 @@ static void DKInteractionTuckSchedule(void) {
     [gDKInteractionTuckTimer invalidate];
     gDKInteractionTuckTimer = nil;
     NSTimeInterval delay = DKInteractionTuckDelay();
-    if (delay <= 0 || gDKInteractionTucked || !DKInteractionTuckEnabled()) return;
+    if (delay <= 0 || gDKInteractionTucked || !DKInteractionTuckEnabled()
+        || !DKInteractionTuckGateOpen()) return;
     gDKInteractionTuckTimer = [NSTimer scheduledTimerWithTimeInterval:delay repeats:NO
                                                                 block:^(__unused NSTimer *timer) {
         DKInteractionTuckFire();
@@ -146,7 +167,8 @@ static void DKInteractionTuckSchedule(void) {
 }
 
 void DKInteractionTuckNoteActivity(void) {
-    if (gDKInteractionTucked || !DKInteractionTuckEnabled() || DKInteractionTuckDelay() <= 0) return;
+    if (gDKInteractionTucked || !DKInteractionTuckEnabled() || DKInteractionTuckDelay() <= 0
+        || !DKInteractionTuckGateOpen()) return;
     NSTimeInterval now = CACurrentMediaTime();
     if (now - gDKInteractionLastTouchReset < 0.25) return;
     gDKInteractionLastTouchReset = now;
@@ -157,7 +179,7 @@ void DKInteractionTuckNoteActivity(void) {
 void DKInteractionTuckSettingChanged(void) {
     gDKInteractionLastEnabled = DKInteractionTuckEnabled();
     gDKInteractionLastChoice = DKInteractionTuckChoice();
-    if (!gDKInteractionLastEnabled || DKInteractionTuckDelay() <= 0) {
+    if (!gDKInteractionLastEnabled || DKInteractionTuckDelay() <= 0 || !DKInteractionTuckGateOpen()) {
         [gDKInteractionTuckTimer invalidate];
         gDKInteractionTuckTimer = nil;
         DKInteractionTuckSetTucked(NO);
@@ -209,10 +231,17 @@ void DKInteractionTuckPrepareStack(UIView *stack) {
         objc_setAssociatedObject(stack, kDKInteractionTuckTapKey, tap,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    // 门控中途关闭（关动态收缩/玻璃底栏）时立即展开，不留贴边残状态。
+    if (gDKInteractionTucked && !DKInteractionTuckGateOpen()) {
+        DKInteractionTuckSetTucked(NO);
+        return;
+    }
     // 首次进入播放页（或从无可见栈状态回来）时启动闲置计时；已有计时不重置，
-    // 否则每次布局都会续命、永远贴不了边。
-    if (!gDKInteractionTucked && !gDKInteractionTuckTimer
-        && DKInteractionTuckEnabled() && DKInteractionTuckDelay() > 0) {
+    // 否则每次布局都会续命、永远贴不了边。只对已上屏栈排计时，离屏预加载栈
+    // 布局不排，避免无可见栈时 timer 反复空转。
+    if (!gDKInteractionTucked && !gDKInteractionTuckTimer && stack.window
+        && DKInteractionTuckEnabled() && DKInteractionTuckDelay() > 0
+        && DKInteractionTuckGateOpen()) {
         DKInteractionTuckSchedule();
     }
 }
@@ -267,7 +296,8 @@ void DKInteractionTuckPrepareStack(UIView *stack) {
 #pragma mark - 设置项注册
 
 %ctor {
-    %init;
+    // 与底栏同门控：低系统/iPad 不装 hook（设置项仍注册，靠守卫灰显）。
+    if (DKInteractionTuckSupported()) %init;
     gDKInteractionLastEnabled = DKInteractionTuckEnabled();
     gDKInteractionLastChoice = DKInteractionTuckChoice();
 
@@ -275,7 +305,7 @@ void DKInteractionTuckPrepareStack(UIView *stack) {
         AWESettingItemModel *item = DKMakeSwitchWithDefault(DKKeyInteractionTuck, @"互动栏自动贴边",
             @"闲置到「闲置自动贴边」设定秒数后，右侧互动栏滑到右边缘只露一小条；"
             @"点小条或滑动切视频展开并重新计时。键盘弹起、评论等面板打开期间不贴边。"
-            @"秒数与底栏共用同一设置，选关闭时不贴边。", YES);
+            @"秒数与底栏共用同一设置，选关闭时不贴边。需开启「悬浮玻璃底栏」与「动态收缩底栏」，仅 iPhone 可用。", YES);
         DKSettingsOnChange(item, ^{ DKInteractionTuckSettingChanged(); });
         return item;
     });
@@ -290,6 +320,7 @@ void DKInteractionTuckPrepareStack(UIView *stack) {
                          queue:NSOperationQueue.mainQueue
                     usingBlock:^(__unused NSNotification *note) {
         gDKInteractionKeyboardVisible = NO;
+        gDKInteractionTuckDeferrals = 0;
         DKInteractionTuckSchedule();
     }];
     [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil
@@ -302,7 +333,9 @@ void DKInteractionTuckPrepareStack(UIView *stack) {
                          queue:NSOperationQueue.mainQueue
                     usingBlock:^(__unused NSNotification *note) {
         if (DKInteractionTuckEnabled() != gDKInteractionLastEnabled
-            || DKInteractionTuckChoice() != gDKInteractionLastChoice) {
+            || DKInteractionTuckChoice() != gDKInteractionLastChoice
+            || (gDKInteractionTucked && !DKInteractionTuckGateOpen())
+            || (!gDKInteractionTucked && !gDKInteractionTuckTimer && DKInteractionTuckGateOpen())) {
             DKInteractionTuckSettingChanged();
         }
     }];

@@ -105,6 +105,7 @@ static void DKSheetEnsure(AWEIMSimilarEmojiDisplayView *view, id model, id conte
 
 %new
 - (void)dk_saveSticker:(id)sender {
+    if (!DKSheetEnabled(self, nil)) return;
     id model = objc_getAssociatedObject(self, &kDKSheetModelKey);
     DKMediaSaveItem *item = DKSelectStickerItem(DKResolveStickerURLGroups(model));
     DKMediaSaveRun(item ? @[item] : @[], @"表情页", DKPromptSceneForResponder(self));

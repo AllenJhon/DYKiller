@@ -28,6 +28,15 @@
 @implementation DKPlaybackStackKind
 @end
 
+// 行级分类缓存：行会随作品复用，必须同时校验 element 与所在栈未变。
+@interface DKPlaybackRowKind : NSObject
+@property (nonatomic, weak) id element;
+@property (nonatomic, weak) UIView *stack;
+@property (nonatomic) DKPlaybackCatalogKind kind;
+@end
+@implementation DKPlaybackRowKind
+@end
+
 static char kDKPlaybackRowTypeKey;
 static char kDKPlaybackRowKindKey;
 static char kDKPlaybackStackKindKey;
@@ -127,7 +136,9 @@ BOOL DKPlaybackCatalogStackIsBottom(UIView *stack) {
     if (cached && controller) {
         if (cached.bottom) {
             if (controller.bottomContainerView == stack) return YES;
-        } else if ([stack isDescendantOfView:controller.viewIfLoaded]) {
+        } else if (controller.bottomContainerView != stack
+                   && [stack isDescendantOfView:controller.viewIfLoaded]) {
+            // 负缓存也要确认控制器尚未把该栈改设为 bottomContainerView。
             return NO;
         }
     }
@@ -140,21 +151,27 @@ BOOL DKPlaybackCatalogStackIsBottom(UIView *stack) {
 }
 
 static BOOL DKPlaybackKindForRow(UIView *row, DKPlaybackCatalogKind *kind) {
-    if (!DKCleanRowElement(row)) return NO;
-    NSNumber *cached = objc_getAssociatedObject(row, &kDKPlaybackRowKindKey);
-    if (cached) {
-        *kind = (DKPlaybackCatalogKind)(cached.unsignedIntegerValue - 1);
+    id element = DKCleanRowElement(row);
+    if (!element) return NO;
+    DKPlaybackRowKind *cached = objc_getAssociatedObject(row, &kDKPlaybackRowKindKey);
+    if (cached && cached.element == element && cached.stack == row.superview) {
+        *kind = cached.kind;
         return YES;
     }
     DKPlaybackCatalogKind found;
-    if (DKCleanIsAnchorRow(row) || DKPlaybackCardTypeForElement(DKCleanRowElement(row))) {
+    if (DKCleanIsAnchorRow(row) || DKPlaybackCardTypeForElement(element)) {
         found = DKPlaybackCatalogAnchors;
     } else if (DKPlaybackCatalogStackIsBottom(row.superview)) {
         found = DKPlaybackCatalogBottomBars;
     } else {
+        objc_setAssociatedObject(row, &kDKPlaybackRowKindKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return NO;
     }
-    objc_setAssociatedObject(row, &kDKPlaybackRowKindKey, @(found + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DKPlaybackRowKind *entry = [DKPlaybackRowKind new];
+    entry.element = element;
+    entry.stack = row.superview;
+    entry.kind = found;
+    objc_setAssociatedObject(row, &kDKPlaybackRowKindKey, entry, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     *kind = found;
     return YES;
 }

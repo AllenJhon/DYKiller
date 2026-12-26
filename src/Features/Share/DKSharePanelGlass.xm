@@ -12,6 +12,7 @@
 
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
+#import <stdint.h>
 #import <objc/runtime.h>
 
 static NSString *const kDKShareEffectClass = @"DUXVisualEffectView";
@@ -330,8 +331,11 @@ static UIImage *DKShareDestainPlate(UIImage *image) {
     size_t height = CGImageGetHeight(cgImage);
     if (width == 0 || height == 0) return image;
 
+    // 图标图通常很小；超大图直接放弃去底，避免溢出与巨额分配。
+    if (width > 4096 || height > 4096) return image;
     size_t stride = width * 4;
-    uint8_t *pixels = (uint8_t *)calloc(height * stride, 1);
+    if (height > SIZE_MAX / stride) return image;
+    uint8_t *pixels = (uint8_t *)calloc(height, stride);
     if (!pixels) return image;
     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
     CGContextRef context = CGBitmapContextCreate(
@@ -420,7 +424,8 @@ static UIViewController *DKShareControllerForView(UIView *view) {
 static BOOL DKShareClearSlot(UIView *slot) {
     UIColor *current = slot.backgroundColor;
     if (DKShareColorOpaque(current)) {
-        if (!objc_getAssociatedObject(slot, &kSlotColorKey)) {
+        // 宿主在接管期间换了不透明底色：以新色为恢复基线，不再写回旧色。
+        if (![objc_getAssociatedObject(slot, &kSlotColorKey) isEqual:current]) {
             objc_setAssociatedObject(slot, &kSlotColorKey, current, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         slot.backgroundColor = UIColor.clearColor;
@@ -456,9 +461,16 @@ static UIVisualEffectView *DKShareAttachPanel(UIView *slot, UIView *shell)
 
 static void DKShareDetachPanel(UIView *slot) {
     UIColor *original = objc_getAssociatedObject(slot, &kSlotColorKey);
-    if (!original) return;
-    [(UIView *)objc_getAssociatedObject(slot, &kSlotGlassKey) removeFromSuperview];
-    slot.backgroundColor = original;
+    UIView *glass = objc_getAssociatedObject(slot, &kSlotGlassKey);
+    if (!original && !glass) return;
+    [glass removeFromSuperview];
+    [gGlassCarriers removeObject:glass];
+    // 宿主已写入新底色时保留新色，只在仍为清除态时写回基线。
+    if (original && (!slot.backgroundColor
+                     || [slot.backgroundColor isEqual:UIColor.clearColor]
+                     || [slot.backgroundColor isEqual:original])) {
+        slot.backgroundColor = original;
+    }
     objc_setAssociatedObject(slot, &kSlotColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(slot, &kSlotGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
@@ -650,9 +662,9 @@ static void DKShareApplyVisibleCells(AWESharePanelViewController *controller)
 #pragma mark - 输入覆盖层 / 发送按钮 / 表情栏
 
 static Class DKShareOverlayClass(void) {
+    // 覆盖层类可能随 IM 框架迟到加载；查不到时不缓存 nil，下次再试。
     static Class cls;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ cls = NSClassFromString(kDKShareOverlayClass); });
+    if (!cls) cls = NSClassFromString(kDKShareOverlayClass);
     return cls;
 }
 
@@ -683,7 +695,13 @@ static void DKShareDiscardGlass(id owner, const void *key) {
 static void DKShareRememberColor(UIView *view, const void *colorKey, const void *opaqueKey) {
     id existing = objc_getAssociatedObject(view, colorKey);
     UIColor *color = view.backgroundColor;
-    if (existing && existing != [NSNull null]) return;
+    // 接管期间宿主换了非透明底色：更新恢复基线，避免还原时写回旧色。
+    if (existing && existing != [NSNull null]) {
+        if (color && CGColorGetAlpha(color.CGColor) > 0.01 && ![existing isEqual:color]) {
+            objc_setAssociatedObject(view, colorKey, color, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
     if (existing == [NSNull null] && (!color || CGColorGetAlpha(color.CGColor) <= 0.01)) return;
     objc_setAssociatedObject(view, colorKey,
                              color ?: (id)[NSNull null], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -698,8 +716,14 @@ static void DKShareRestoreColor(UIView *view, const void *colorKey, const void *
     NSNumber *opaque = objc_getAssociatedObject(view, opaqueKey);
     objc_setAssociatedObject(view, colorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(view, opaqueKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    view.backgroundColor = (color == [NSNull null]) ? nil : (UIColor *)color;
-    if (opaque) view.opaque = opaque.boolValue;
+    // 宿主在最后一次同步后写入了新底色时保留新色，不用基线覆盖。
+    UIColor *current = view.backgroundColor;
+    BOOL cleared = !current || CGColorGetAlpha(current.CGColor) <= 0.01
+        || (color != [NSNull null] && [current isEqual:(UIColor *)color]);
+    if (cleared) {
+        view.backgroundColor = (color == [NSNull null]) ? nil : (UIColor *)color;
+        if (opaque) view.opaque = opaque.boolValue;
+    }
 }
 
 static UIView *DKShareFindDivider(UIView *host) {
@@ -1109,7 +1133,14 @@ static void DKShareApplyCardCell(UICollectionViewCell *cell, UIViewController *c
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [gCardCells addObject:cell];
     }
-    // 复用后会重写填充与分割线，每轮布局补清。
+    // 复用后会重写填充与分割线，每轮布局补清；新填充同时成为恢复基线。
+    CGColorRef currentFill = shape ? ((CAShapeLayer *)layer).fillColor : layer.backgroundColor;
+    if (currentFill) {
+        UIColor *fill = [UIColor colorWithCGColor:currentFill];
+        if (![objc_getAssociatedObject(cell, &kCardFillKey) isEqual:fill]) {
+            objc_setAssociatedObject(cell, &kCardFillKey, fill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
     if (shape) ((CAShapeLayer *)layer).fillColor = NULL;
     else layer.backgroundColor = NULL;
     DKShareHideCardDivider(cell, host, layer);
@@ -1509,9 +1540,14 @@ static void DKShareRefreshVisible(void) {
 - (void)setImage:(UIImage *)image {
     DKShareCircleImageState *state = objc_getAssociatedObject(self, &kCellImageStateKey);
     if (state && DKShareEnabled()) {
-        state.nativeImage = image;
-        image = DKShareDestainPlate(image);
-        state.installedImage = image;
+        // 同一张图重复写入时复用已去底结果，避免重复像素扫描。
+        if (image == state.nativeImage && state.installedImage) {
+            image = state.installedImage;
+        } else {
+            state.nativeImage = image;
+            image = DKShareDestainPlate(image);
+            state.installedImage = image;
+        }
     }
     %orig(image);
 }
@@ -1602,7 +1638,9 @@ static void DKShareRefreshVisible(void) {
 %hook UIVisualEffectView
 
 - (void)setEffect:(UIVisualEffect *)effect {
-    if (DKShareEnabled() && objc_getAssociatedObject(self, &kOverlayTakenKey) && effect) {
+    if (effect && objc_getAssociatedObject(self, &kOverlayTakenKey) && DKShareEnabled()) {
+        // 宿主换了原生 effect：记为新恢复基线，仍不让它盖住玻璃。
+        objc_setAssociatedObject(self, &kOverlayEffectKey, effect, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         %orig(nil);
         return;
     }
@@ -1622,14 +1660,20 @@ static void DKShareRefreshVisible(void) {
 
 %end
 
+// 顺序说明：UIImageView 的 setBackgroundColor: 先处理圆钮图（记录原生色后
+// 把不透明色改 clear 再调 %orig）；下面的 UIView 钩子是全应用热路径，只拦截
+// 已被本模块标记接管的视图。先查关联标记短路，未标记视图不读偏好、不算颜色。
 %hook UIView
 
 - (void)setBackgroundColor:(UIColor *)color {
-    if (DKShareEnabled() && DKShareColorOpaque(color)
-        && (objc_getAssociatedObject(self, &kOverlayColorKey)
-            || objc_getAssociatedObject(self, &kButtonColorKey)
-            || objc_getAssociatedObject(self, &kToolbarColorKey)
-            || objc_getAssociatedObject(self, &kPlateColorKey))) {
+    const void *keys[] = { &kOverlayColorKey, &kButtonColorKey, &kToolbarColorKey, &kPlateColorKey };
+    const void *takenKey = NULL;
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        if (objc_getAssociatedObject(self, keys[i])) { takenKey = keys[i]; break; }
+    }
+    if (takenKey && DKShareColorOpaque(color) && DKShareEnabled()) {
+        // 宿主写入的新不透明色成为恢复基线，当前仍保持清除态。
+        objc_setAssociatedObject(self, takenKey, color, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         %orig(UIColor.clearColor);
         return;
     }

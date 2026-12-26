@@ -1,7 +1,7 @@
 // DKClassDump.m — ObjC 运行时类头文件生成与安全内省过滤。
 
 #import "DKClassDump.h"
-#import <CoreFoundation/CoreFoundation.h>
+#import <string.h>
 
 static NSString *DKCString(const char *value) {
     if (!value) return @"";
@@ -18,40 +18,28 @@ static NSString *DKCString(const char *value) {
 
 #pragma mark - 安全内省检查
 
-// 不安全类集合：CFSet 用 NULL 回调按指针身份比较。
-static CFSetRef DKUnsafeClassSet;
-static Class DKcNSObject;
-static Class DKcNSProxy;
-
-__attribute__((constructor))
-static void DKClassDumpInit(void) {
-    DKcNSObject = [NSObject class];
-    DKcNSProxy = [NSProxy class];
-
-    static const char *const kUnsafeNames[] = {
-        "__ARCLite__", "__NSCFCalendar", "__NSCFTimer", "NSCFTimer",
-        "__NSGenericDeallocHandler", "NSAutoreleasePool", "NSPlaceholderNumber",
-        "NSPlaceholderString", "NSPlaceholderValue", "Object", "VMUArchitecture",
-        "JSExport", "__NSAtom", "_NSZombie_", "_CNZombie_", "__NSMessage",
-        "__NSMessageBuilder", "FigIrisAutoTrimmerMotionSampleExport", "_UIPointVector",
-    };
-    NSUInteger n = sizeof(kUnsafeNames) / sizeof(kUnsafeNames[0]);
-    const void **classes = malloc(n * sizeof(void *));
-    NSUInteger count = 0;
-    for (NSUInteger i = 0; i < n; i++) {
-        Class c = objc_getClass(kUnsafeNames[i]);
-        if (c) classes[count++] = (__bridge const void *)c;
-    }
-    DKUnsafeClassSet = CFSetCreate(kCFAllocatorDefault, classes, count, NULL);
-    free(classes);
-}
+// 不安全类按名字逐次比对，不在 constructor 里预收集指针：constructor 运行时
+// 多数框架还没加载，objc_getClass 拿不到的类会漏进安全集；名字比对则与加载
+// 时机无关，也免掉 malloc/CFSet 的分配失败路径。20 个短串 strcmp 相对一次
+// 头文件生成的开销可忽略。
+static const char *const kDKUnsafeClassNames[] = {
+    "__ARCLite__", "__NSCFCalendar", "__NSCFTimer", "NSCFTimer",
+    "__NSGenericDeallocHandler", "NSAutoreleasePool", "NSPlaceholderNumber",
+    "NSPlaceholderString", "NSPlaceholderValue", "Object", "VMUArchitecture",
+    "JSExport", "__NSAtom", "_NSZombie_", "_CNZombie_", "__NSMessage",
+    "__NSMessageBuilder", "FigIrisAutoTrimmerMotionSampleExport", "_UIPointVector",
+};
 
 BOOL DKClassIsSafe(Class cls) {
     if (!cls) return NO;
-    if (DKUnsafeClassSet && CFSetContainsValue(DKUnsafeClassSet, (__bridge const void *)cls)) return NO;
+    const char *name = class_getName(cls);
+    if (!name) return NO;
+    for (NSUInteger i = 0; i < sizeof(kDKUnsafeClassNames) / sizeof(kDKUnsafeClassNames[0]); i++) {
+        if (strcmp(name, kDKUnsafeClassNames[i]) == 0) return NO;
+    }
     // 无父类者只有 NSObject / NSProxy 两个已知根类是安全的
     if (!class_getSuperclass(cls)) {
-        return cls == DKcNSObject || cls == DKcNSProxy;
+        return strcmp(name, "NSObject") == 0 || strcmp(name, "NSProxy") == 0;
     }
     return YES;
 }
@@ -83,6 +71,8 @@ BOOL DKClassNameIsRuntimeGenerated(NSString *name) {
 
 static NSString *DKTypeFromEncoding(const char *encoding) {
     if (!encoding) return @"id";
+    while (*encoding && strchr("rnNoORV", *encoding)) encoding++; // 方法类型限定符
+    if (!*encoding) return @"id";
     NSString *e = DKCString(encoding);
     if (e.length == 0) return @"id";
 
@@ -133,10 +123,12 @@ static NSString *DKPropertyLine(objc_property_t property) {
     if (a) attrs = DKCString(a);
 
     NSString *type = @"id";
-    BOOL readonly = [attrs containsString:@",R"];
-    BOOL copy = [attrs containsString:@",C"];
-    BOOL weak = [attrs containsString:@",W"];
-    BOOL nonatomic = [attrs containsString:@",N"];
+    // 按 token 精确匹配：containsString:@",R" 会误中类型编码里恰好含 ",R" 的类名/结构体。
+    NSArray<NSString *> *attrTokens = [attrs componentsSeparatedByString:@","];
+    BOOL readonly = [attrTokens containsObject:@"R"];
+    BOOL copy = [attrTokens containsObject:@"C"];
+    BOOL weak = [attrTokens containsObject:@"W"];
+    BOOL nonatomic = [attrTokens containsObject:@"N"];
 
     if ([attrs hasPrefix:@"T"]) {
         NSString *typePart = [[attrs substringFromIndex:1] componentsSeparatedByString:@","].firstObject ?: @"@";
@@ -174,7 +166,7 @@ static NSString *DKMethodLine(Method m, BOOL isClassMethod) {
     NSMutableString *line = [NSMutableString stringWithFormat:@"%c (%@)", isClassMethod ? '+' : '-', retType];
     for (NSUInteger i = 0; i < parts.count - 1; i++) {
         NSString *label = parts[i];
-        char *argTypeRaw = method_copyArgumentType(m, (unsigned int)i + 2);
+        char *argTypeRaw = (i + 2 < argCount) ? method_copyArgumentType(m, (unsigned int)i + 2) : NULL;
         NSString *argType = DKTypeFromEncoding(argTypeRaw);
         if (argTypeRaw) free(argTypeRaw);
         if (i == 0) {

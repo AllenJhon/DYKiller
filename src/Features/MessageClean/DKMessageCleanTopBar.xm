@@ -18,6 +18,8 @@ typedef NS_ENUM(NSInteger, DKMessageNaviItem) {
 };
 
 static char kDKMessageNaviItemKey;
+static char kDKMessageNaviSavedFirstKey;
+static char kDKMessageNaviSavedSecondKey;
 static NSHashTable<AWEIMMessageTabNaviBarComponent *> *gDKMessageNaviBars;
 static NSHashTable<UIView *> *gDKMessageNaviViews;
 
@@ -66,7 +68,20 @@ static void DKMessageNaviApplyView(UIView *view) {
 }
 
 static void DKMessageNaviPromoteSearch(AWEIMMessageTabNaviBarComponent *bar) {
-    if (!DKMessageNaviRemoved(DKMessageNaviItemPlus)) return;
+    if (!DKMessageNaviRemoved(DKMessageNaviItemPlus)) {
+        // 加号恢复显示时，若槽位仍是我们提升后的形态，写回提升前的两组组件；
+        // 原生已重建数组时不覆盖。
+        NSArray *savedFirst = objc_getAssociatedObject(bar, &kDKMessageNaviSavedFirstKey);
+        NSArray *savedSecond = objc_getAssociatedObject(bar, &kDKMessageNaviSavedSecondKey);
+        if (savedFirst && bar.rightFirstBtnComponents == savedSecond
+            && bar.rightSecondBtnComponents.count == 0) {
+            bar.rightFirstBtnComponents = savedFirst;
+            bar.rightSecondBtnComponents = savedSecond;
+        }
+        objc_setAssociatedObject(bar, &kDKMessageNaviSavedFirstKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(bar, &kDKMessageNaviSavedSecondKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
     if (![bar respondsToSelector:@selector(rightFirstBtnComponents)] ||
         ![bar respondsToSelector:@selector(setRightFirstBtnComponents:)]) return;
     for (id component in bar.rightFirstBtnComponents) {
@@ -75,6 +90,10 @@ static void DKMessageNaviPromoteSearch(AWEIMMessageTabNaviBarComponent *bar) {
     }
     NSArray *second = bar.rightSecondBtnComponents;
     if (!second.count) return;
+    objc_setAssociatedObject(bar, &kDKMessageNaviSavedFirstKey, bar.rightFirstBtnComponents,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(bar, &kDKMessageNaviSavedSecondKey, second,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     bar.rightFirstBtnComponents = second;
     bar.rightSecondBtnComponents = @[];
 }
@@ -130,7 +149,10 @@ NSString *DKMessageCleanTopBarStatus(void) {
     %orig;
     if (!gDKMessageNaviBars) gDKMessageNaviBars = [NSHashTable weakObjectsHashTable];
     [gDKMessageNaviBars addObject:self];
-    for (UIView *view in gDKMessageNaviViews.allObjects) DKMessageNaviApplyView(view);
+    // 直接枚举弱表并跳过不在窗口的视图，避免每次布局分配 allObjects 数组。
+    for (UIView *view in gDKMessageNaviViews) {
+        if (view.window) DKMessageNaviApplyView(view);
+    }
 }
 
 %end

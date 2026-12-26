@@ -1,4 +1,4 @@
-// DKAdjustRangeSettings.xm — 「扩展所有缩放与位移」风险开关：开启前按登记表确认范围，不进备份。
+// DKAdjustRangeSettings.xm — 「扩展所有缩放与位移」风险开关：开启前按登记表确认范围；随备份导出，恢复时在明细里可见。
 
 #import "DKAdjustRange.h"
 #import "DKKeys.h"
@@ -81,6 +81,6 @@ static void DKAdjustRefreshAll(void) {
             @"关闭后所有数值立即回到常规范围内生效，已保存的数值保留。",
             ^(UIViewController *presenter, dispatch_block_t commit) { DKAdjustConfirm(presenter, commit); });
         DKSettingsOnChange(item, ^{ DKAdjustRefreshAll(); });
-        return DKSettingsWithoutBackup(item);
+        return item;
     });
 }

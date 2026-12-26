@@ -177,6 +177,7 @@ static void DKPreviewApply(AWEIMEmoticonPreviewV2 *preview) {
 
 %new
 - (void)dk_previewSave:(id)sender {
+    if (!DKPrefBool(DKKeyMediaSaveChatSticker)) return;
     DKMediaSaveItem *item = DKSelectStickerItem(DKResolveStickerURLGroups(self.model));
     UIWindowScene *scene = DKPromptSceneForResponder(self);
     if ([self respondsToSelector:@selector(p_hidePreview)]) [self p_hidePreview];

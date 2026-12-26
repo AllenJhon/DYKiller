@@ -310,6 +310,8 @@ static void DKFeedGridTilesWillAppear(AWELongPressPanelTableViewController *cont
     dispatch_async(dispatch_get_main_queue(), ^{
         UITableViewCell *strongCell = weakCell;
         if (!strongCell || ![weakTable.visibleCells containsObject:strongCell]) return;
+        // cell 可能已被复用到另一行；行不一致时不触发旧项的出现回调与埋点。
+        if (![[weakTable indexPathForCell:strongCell] isEqual:indexPath]) return;
         for (AWELongPressPanelBaseViewModel *item in items) {
             void (^appear)(void) = [item respondsToSelector:@selector(willAppearBlock)] ? item.willAppearBlock : nil;
             if (appear) appear();

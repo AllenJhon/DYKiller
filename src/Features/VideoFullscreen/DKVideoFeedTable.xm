@@ -55,8 +55,7 @@ NSString *DKVideoFeedTableStats(void) {
 
 Class DKVideoFeedTableClass(void) {
     static Class cls;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ cls = NSClassFromString(@"AWEFeedDataSafeTableView"); });
+    if (!cls) cls = NSClassFromString(@"AWEFeedDataSafeTableView"); // 查不到不缓存，迟到加载后重试
     return cls;
 }
 
@@ -73,7 +72,8 @@ UIView *DKFeedTableForView(UIView *view) {
 
 NSNumber *DKVideoFeedTableOriginalHeight(UIView *table) {
     NSNumber *original = objc_getAssociatedObject(table, &kDKFeedOriginalHeightKey);
-    if (original && UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad) {
+    if (original) {
+        // 按底部预留量重算原生高度，旋转/容器尺寸变化后不沿用首次记录的旧高。
         NSNumber *reserve = objc_getAssociatedObject(table, &kDKPadFeedBottomReserveKey);
         CGFloat full = CGRectGetHeight(table.superview ? table.superview.bounds : table.bounds);
         CGFloat native = full - reserve.doubleValue;
@@ -101,6 +101,13 @@ static CGRect DKFeedTableAdjustFrameToHeight(UITableView *table, CGRect frame, C
     }
 
     CGFloat current = CGRectGetHeight(frame);
+    // 目标变矮（旋转/分屏）且表是我们撑高的：跟随目标收回，不超出容器。
+    if (isfinite(target) && isfinite(current) && target > 0.0
+        && current > target + kDKFeedTolerance
+        && objc_getAssociatedObject(table, &kDKFeedOriginalHeightKey)) {
+        frame.size.height = target;
+        return frame;
+    }
     // 排除未被底栏压缩的表及布局早期半成品尺寸。
     if (!isfinite(target) || !isfinite(current)
         || target <= 0.0
@@ -113,11 +120,9 @@ static CGRect DKFeedTableAdjustFrameToHeight(UITableView *table, CGRect frame, C
         objc_setAssociatedObject(table, &kDKFeedOriginalHeightKey, @(current),
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [gStretchedTables addObject:table];
-        // iPad 记录底部预留量，旋转时按当前容器高度重算原生高度。
-        if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad) {
-            objc_setAssociatedObject(table, &kDKPadFeedBottomReserveKey, @(target - current),
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
+        // 记录底部预留量，容器尺寸变化时按当前高度重算原生高度。
+        objc_setAssociatedObject(table, &kDKPadFeedBottomReserveKey, @(target - current),
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     frame.size.height = target;
     return frame;
@@ -257,9 +262,12 @@ CGRect DKFeedHUDAdjustFrame(UIView *view, CGRect frame) {
     if (original <= 0.0) return;
 
     CGRect frame = view.frame;
-    BOOL heightFits = DKFeedHUDPinsBothDirections(view)
+    BOOL pinsBoth = DKFeedHUDPinsBothDirections(view);
+    BOOL heightFits = pinsBoth
         ? fabs(CGRectGetHeight(frame) - original) <= kDKFeedTolerance
         : CGRectGetHeight(frame) <= original + kDKFeedTolerance;
+    // 高度已在原生钉位内时保留原生纵向偏移（缩小态），不强行拉回顶部。
+    if (heightFits && !pinsBoth) return;
     if (fabs(CGRectGetMinY(frame)) <= kDKFeedTolerance
         && heightFits) {
         return;
@@ -283,8 +291,13 @@ static void DKVideoFeedTableRestore(void) {
         objc_setAssociatedObject(table, &kDKPadFeedBottomReserveKey, nil,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         CGRect frame = table.frame;
-        frame.size.height = original.doubleValue;
-        table.frame = frame;
+        // 宿主已把表高改到非撑高值时保留宿主高度，只还原仍处于撑高态的表。
+        CGFloat full = CGRectGetHeight(table.superview ? table.superview.bounds : table.bounds);
+        if (CGRectGetHeight(frame) > original.doubleValue + kDKFeedTolerance
+            || fabs(CGRectGetHeight(frame) - full) <= kDKFeedTolerance) {
+            frame.size.height = original.doubleValue;
+            table.frame = frame;
+        }
     }
     [gStretchedTables removeAllObjects];
 }

@@ -148,7 +148,8 @@ static AWESettingItemModel *DKMakeSpeedList(void) {
         });
     DKSettingsWithValues(anchor, @[ [DKSettingsValue stringWithKey:DKKeySpeedFloatList maxWidth:160] ],
         ^NSString *(NSArray *values, __unused BOOL brief) {
-            return DKSpeedListDescribe([values[0] isKindOfClass:NSString.class] ? values[0] : nil);
+            id value = values.count ? values[0] : nil;
+            return DKSpeedListDescribe([value isKindOfClass:NSString.class] ? value : nil);
         });
     DKSettingsOnChange(anchor, ^{ DKSpeedFloatSync(); });
     return DKSettingsWithInfo(DKSettingsWithList(anchor, list), [NSString stringWithFormat:
@@ -186,7 +187,7 @@ static AWESettingItemModel *DKMakeSpeedList(void) {
                 });
             });
         DKSettingsWithValues(item, @[ DKSpeedFloatIconValue() ], ^NSString *(NSArray *values, __unused BOOL brief) {
-            return values[0] == NSNull.null ? @"默认" : @"已自定义";
+            return !values.count || values[0] == NSNull.null ? @"默认" : @"已自定义";
         });
         DKSettingsOnChange(item, ^{ DKSpeedFloatIconReload(); });
         return DKSettingsWithInfo(item,

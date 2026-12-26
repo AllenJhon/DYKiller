@@ -25,7 +25,7 @@ static UITableView *DKChatListTable(id component, UIView **container) {
     if (!DKChatInputIsKind(list, @"AWEIMMessageListViewController") || !list.isViewLoaded) return nil;
     UITableView *table = ((AWEIMMessageListViewController *)list).tableView;
     if (table.superview != list.view || list.view.superview != host.view) return nil;
-    *container = list.view;
+    if (container) *container = list.view;
     return table;
 }
 
@@ -58,9 +58,13 @@ static void DKChatListKeepTips(UIView *container, CGFloat delta) {
         if (!DKChatInputIsKind(tips, @"AWEIMBottomNewMessageTipsImageView")) continue;
         CGRect frame = tips.frame;
         frame.origin.y += delta;
+        BOOL outerMoving = gDKChatListMovingTips;
         gDKChatListMovingTips = YES;
-        tips.frame = frame;
-        gDKChatListMovingTips = NO;
+        @try {
+            tips.frame = frame;
+        } @finally {
+            gDKChatListMovingTips = outerMoving;
+        }
     }
 }
 
@@ -177,11 +181,15 @@ static void DKChatListNativeLayout(id component, void (^nativeLayout)(void)) {
     dispatch_block_t sweepContainer = DKChatListTransientAnimationSweeper(container.layer);
     dispatch_block_t sweepTable = DKChatListTransientAnimationSweeper(table.layer);
     objc_setAssociatedObject(component, &kDKChatListNativeLayoutKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [UIView performWithoutAnimation:^{ DKChatListCollapse(container, table); }];
-    DKChatTopBarNativeLayout(((AWEIMComponentBase *)component).context.hostViewController, nativeLayout);
-    [gDKChatListComponents addObject:component];
-    [UIView performWithoutAnimation:^{ DKChatListExtend(component, container, table); }];
-    objc_setAssociatedObject(component, &kDKChatListNativeLayoutKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    @try {
+        [UIView performWithoutAnimation:^{ DKChatListCollapse(container, table); }];
+        DKChatTopBarNativeLayout(((AWEIMComponentBase *)component).context.hostViewController, nativeLayout);
+    } @finally {
+        // 原生布局抛异常也不能把列表留在 collapsed 态、标志 stuck。
+        [gDKChatListComponents addObject:component];
+        [UIView performWithoutAnimation:^{ DKChatListExtend(component, container, table); }];
+        objc_setAssociatedObject(component, &kDKChatListNativeLayoutKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     // 视口与消息位置未变的属性不参与呈现；键盘带来的真实视口变化保留原生动画。
     if (DKChatInputGlassWanted(DKChatInputController(component))) {
         sweepContainer();

@@ -28,6 +28,16 @@ static const NSUInteger kDKObjectEventLimit = 1024;
 @implementation DKAudioProbeCapture
 @end
 
+// 弱引用盒：NSHashTable weakObjects 在任意线程 dealloc 时会内部改表，
+// 与我们的锁无关，跨线程 add/allObjects 有竞态；弱 ivar 的清零由 runtime
+// 同步，盒子本身由数组强持有，读 object 是线程安全的。
+@interface DKAudioProbeWeakBox : NSObject
+@property (nonatomic, weak) id object;
+@end
+
+@implementation DKAudioProbeWeakBox
+@end
+
 static std::atomic<bool> DKProbeEnabled { false };
 static std::atomic<bool> DKLaunchCoverage { false };
 static std::atomic<bool> DKNotificationsInstalled { false };
@@ -35,8 +45,24 @@ static std::atomic<uint64_t> DKObjectEventDrops { 0 };
 static NSString *DKDeclaredState;
 static NSDictionary *DKSessionBefore;
 static NSMutableArray<NSDictionary *> *DKObjectEvents;
-static NSHashTable *DKObservedObjects;
+static NSMutableArray<DKAudioProbeWeakBox *> *DKObservedBoxes;
+static NSMutableSet<NSValue *> *DKObservedPointers;
+static NSMutableArray<id> *DKNotificationTokens;
+static std::atomic<NSUInteger> DKObjectEventCount { 0 };
 static os_unfair_lock DKObjectEventLock = OS_UNFAIR_LOCK_INIT;
+
+// 事件存储必须在 DKProbeEnabled 置位之前就存在：hook 可能在安装线程
+// 还没建表时就在别的线程记录，旧代码那时读到 nil 数组、事件静默丢失，
+// 且建表赋值与记录读表之间没有同步。
+static void DKAudioProbeEnsureEventStorage(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        DKObjectEvents = [NSMutableArray array];
+        DKObservedBoxes = [NSMutableArray array];
+        DKObservedPointers = [NSMutableSet set];
+        DKNotificationTokens = [NSMutableArray array];
+    });
+}
 
 #pragma mark - 小工具
 
@@ -83,6 +109,7 @@ static NSDictionary *DKNotificationDetails(NSNotification *notification) {
 #pragma mark - 生命周期
 
 void DKAudioProbeInstallIfEnabled(BOOL launchPhase) {
+    DKAudioProbeEnsureEventStorage();
     BOOL enabled = DKPrefBool(DKKeyDebugInspectorEnabled);
     DKProbeEnabled.store(enabled, std::memory_order_release);
 
@@ -93,28 +120,36 @@ void DKAudioProbeInstallIfEnabled(BOOL launchPhase) {
     DKAudioTapSetEnabled(YES);
     if (!enabled) return;
 
-    bool expected = false;
-    if (DKNotificationsInstalled.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
-        DKObjectEvents = [NSMutableArray array];
-        DKObservedObjects = [NSHashTable weakObjectsHashTable];
+    // dispatch_once + token 保存：重复安装（开关来回拨、入口多处调用）只注册一遍，
+    // token 强持有在静态数组里，观察者生命周期与进程一致且可追溯。
+    static dispatch_once_t notificationOnce;
+    dispatch_once(&notificationOnce, ^{
+        DKNotificationsInstalled.store(true, std::memory_order_release);
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
         for (NSNotificationName name in @[ AVAudioSessionRouteChangeNotification,
                                            AVAudioSessionInterruptionNotification,
                                            AVAudioSessionMediaServicesWereLostNotification,
                                            AVAudioSessionMediaServicesWereResetNotification,
                                            AVAudioSessionSilenceSecondaryAudioHintNotification ]) {
-            [center addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
-                DKAudioProbeRecordObjectDetails(note.name, note.object, DKNotificationDetails(note));
+            id token = [center addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
+                if (DKAudioProbeShouldRecordDetails()) {
+                    DKAudioProbeRecordObjectDetails(note.name, note.object, DKNotificationDetails(note));
+                } else {
+                    DKAudioProbeRecordObjectDetails(note.name, note.object, nil);
+                }
             }];
+            if (token) [DKNotificationTokens addObject:token];
         }
-    }
+    });
     if (launchPhase) DKLaunchCoverage.store(true, std::memory_order_release);
 }
 
 void DKAudioProbePreferenceDidChange(void) {
     BOOL enabled = DKPrefBool(DKKeyDebugInspectorEnabled);
     DKProbeEnabled.store(enabled, std::memory_order_release);
-    if (enabled && !DKAudioTapIsInstalled()) {
+    if (enabled) {
+        // tap 可能已因可视化装好、但通知观察者从没注册（启动时调试关着）：
+        // 只看 tap 装没装会漏掉通知注册，故开启时无条件走一遍安装（内部幂等）。
         DKAudioProbeInstallIfEnabled(NO);
         return;
     }
@@ -175,24 +210,62 @@ NSDictionary *DKAudioProbeSessionSnapshot(void) {
 
 #pragma mark - 高层事件
 
+BOOL DKAudioProbeShouldRecordDetails(void) {
+    return DKProbeEnabled.load(std::memory_order_relaxed)
+        && DKObjectEventCount.load(std::memory_order_relaxed) < kDKObjectEventLimit;
+}
+
 void DKAudioProbeRecordObjectDetails(NSString *name, id object, NSDictionary *details) {
     if (!DKProbeEnabled.load(std::memory_order_relaxed) || name.length == 0) return;
-    NSMutableDictionary *event = [@{
-        @"ticks": @(mach_continuous_time()),
-        @"event": name,
-        @"objectClass": object ? NSStringFromClass([object class]) : @"",
-    } mutableCopy];
-    if (details.count) event[@"details"] = details;
+    DKAudioProbeEnsureEventStorage();
     os_unfair_lock_lock(&DKObjectEventLock);
-    if (object) [DKObservedObjects addObject:object];
-    if (DKObjectEvents.count < kDKObjectEventLimit) [DKObjectEvents addObject:event];
-    else DKObjectEventDrops.fetch_add(1, std::memory_order_relaxed);
+    if (object) {
+        NSValue *pointer = [NSValue valueWithPointer:(__bridge const void *)object];
+        if (![DKObservedPointers containsObject:pointer]) {
+            // 盒子只增不减会随播放器创建累积；满 512 时清掉已释放的并重建指针集
+            // （指针集不清的话，新对象复用旧地址会被误判为已登记）。
+            if (DKObservedBoxes.count >= 512) {
+                NSMutableArray<DKAudioProbeWeakBox *> *alive = [NSMutableArray array];
+                [DKObservedPointers removeAllObjects];
+                for (DKAudioProbeWeakBox *box in DKObservedBoxes) {
+                    id aliveObject = box.object;
+                    if (!aliveObject) continue;
+                    [alive addObject:box];
+                    [DKObservedPointers addObject:[NSValue valueWithPointer:(__bridge const void *)aliveObject]];
+                }
+                DKObservedBoxes = alive;
+            }
+            if (![DKObservedPointers containsObject:pointer]) {
+                DKAudioProbeWeakBox *box = [DKAudioProbeWeakBox new];
+                box.object = object;
+                [DKObservedBoxes addObject:box];
+                [DKObservedPointers addObject:pointer];
+            }
+        }
+    }
+    if (DKObjectEvents.count < kDKObjectEventLimit) {
+        NSMutableDictionary *event = [@{
+            @"ticks": @(mach_continuous_time()),
+            @"event": name,
+            @"objectClass": object ? NSStringFromClass([object class]) : @"",
+        } mutableCopy];
+        if (details.count) event[@"details"] = details;
+        [DKObjectEvents addObject:event];
+        DKObjectEventCount.store(DKObjectEvents.count, std::memory_order_relaxed);
+    } else {
+        DKObjectEventDrops.fetch_add(1, std::memory_order_relaxed);
+    }
     os_unfair_lock_unlock(&DKObjectEventLock);
 }
 
 NSArray *DKAudioProbeObservedObjects(void) {
+    DKAudioProbeEnsureEventStorage();
+    NSMutableArray *objects = [NSMutableArray array];
     os_unfair_lock_lock(&DKObjectEventLock);
-    NSArray *objects = DKObservedObjects.allObjects ?: @[];
+    for (DKAudioProbeWeakBox *box in DKObservedBoxes) {
+        id object = box.object;
+        if (object) [objects addObject:object];
+    }
     os_unfair_lock_unlock(&DKObjectEventLock);
     return objects;
 }

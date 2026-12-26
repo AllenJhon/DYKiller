@@ -171,8 +171,7 @@ static NSDictionary *DKLayerInfo(CALayer *layer) {
     };
 }
 
-static NSMutableDictionary *DKBaseViewInfo(UIView *view, NSUInteger depth) {
-    UIViewController *nearestVC = DKViewControllerForView(view);
+static NSMutableDictionary *DKBaseViewInfoWithVC(UIView *view, NSUInteger depth, UIViewController *nearestVC) {
     NSMutableDictionary *info = [@{
         @"class": DKClassName(view),
         @"address": DKStringFromPointer((__bridge const void *)view),
@@ -263,8 +262,25 @@ static NSMutableDictionary *DKBaseViewInfo(UIView *view, NSUInteger depth) {
     return info;
 }
 
-static NSDictionary *DKViewTreeJSON(UIView *view, NSUInteger depth, NSMutableArray *layers) {
-    NSMutableDictionary *info = DKBaseViewInfo(view, depth);
+static NSMutableDictionary *DKBaseViewInfo(UIView *view, NSUInteger depth) {
+    return DKBaseViewInfoWithVC(view, depth, DKViewControllerForView(view));
+}
+
+// 子 view 的最近 VC：自己是某 VC 的 view 时 nextResponder 即该 VC，否则继承父级。
+// 旧实现对每个 view 都走一遍 responder 链（最长 80 步），整棵树 O(n·深度) 且
+// JSON 与文本两遍遍历各走一次，主线程导出时是主要耗时。
+static UIViewController *DKNearestVCForChild(UIView *view, UIViewController *inherited) {
+    UIResponder *responder = view.nextResponder;
+    return [responder isKindOfClass:UIViewController.class] ? (UIViewController *)responder : inherited;
+}
+
+static const NSUInteger kDKCaptureMaxDepth = 64;
+static const NSUInteger kDKCaptureMaxNodes = 20000;
+
+static NSDictionary *DKViewTreeJSON(UIView *view, NSUInteger depth, NSMutableArray *layers,
+                                    UIViewController *inheritedVC, NSUInteger *nodeBudget) {
+    UIViewController *nearestVC = DKNearestVCForChild(view, inheritedVC);
+    NSMutableDictionary *info = DKBaseViewInfoWithVC(view, depth, nearestVC);
     [layers addObject:@{
         @"viewClass": info[@"class"],
         @"viewAddress": info[@"address"],
@@ -273,19 +289,36 @@ static NSDictionary *DKViewTreeJSON(UIView *view, NSUInteger depth, NSMutableArr
     }];
 
     NSMutableArray *children = [NSMutableArray arrayWithCapacity:view.subviews.count];
-    for (UIView *subview in view.subviews) {
-        [children addObject:DKViewTreeJSON(subview, depth + 1, layers)];
+    if (depth >= kDKCaptureMaxDepth || *nodeBudget == 0) {
+        if (view.subviews.count) info[@"truncated"] = @YES;
+    } else {
+        for (UIView *subview in view.subviews) {
+            if (*nodeBudget == 0) { info[@"truncated"] = @YES; break; }
+            (*nodeBudget)--;
+            [children addObject:DKViewTreeJSON(subview, depth + 1, layers, nearestVC, nodeBudget)];
+        }
     }
     info[@"children"] = children;
     return info;
 }
 
-static void DKAppendViewTreeText(UIView *view, NSUInteger depth, NSMutableString *out) {
-    NSMutableString *indent = [NSMutableString string];
-    for (NSUInteger i = 0; i < depth; i++) [indent appendString:@"  "];
-    UIViewController *vc = DKViewControllerForView(view);
+static NSString *DKIndent(NSUInteger depth) {
+    static NSMutableArray<NSString *> *indents;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        indents = [NSMutableArray arrayWithObject:@""];
+        for (NSUInteger i = 1; i <= kDKCaptureMaxDepth + 1; i++) {
+            [indents addObject:[indents[i - 1] stringByAppendingString:@"  "]];
+        }
+    });
+    return indents[MIN(depth, kDKCaptureMaxDepth + 1)];
+}
+
+static void DKAppendViewTreeText(UIView *view, NSUInteger depth, NSMutableString *out,
+                                 UIViewController *inheritedVC, NSUInteger *nodeBudget) {
+    UIViewController *vc = DKNearestVCForChild(view, inheritedVC);
     [out appendFormat:@"%@%@ %@ frame=%@ bounds=%@ vc=%@ %@ hidden=%d alpha=%.3f clips=%d user=%d layer=%@\n",
-     indent,
+     DKIndent(depth),
      DKClassName(view),
      DKStringFromPointer((__bridge const void *)view),
      NSStringFromCGRect(view.frame),
@@ -297,7 +330,19 @@ static void DKAppendViewTreeText(UIView *view, NSUInteger depth, NSMutableString
      view.clipsToBounds,
      view.userInteractionEnabled,
      DKClassName(view.layer)];
-    for (UIView *subview in view.subviews) DKAppendViewTreeText(subview, depth + 1, out);
+    if (depth >= kDKCaptureMaxDepth || *nodeBudget == 0) {
+        if (view.subviews.count) [out appendFormat:@"%@…（已截断，子视图 %lu 个）\n",
+                                   DKIndent(depth + 1), (unsigned long)view.subviews.count];
+        return;
+    }
+    for (UIView *subview in view.subviews) {
+        if (*nodeBudget == 0) {
+            [out appendFormat:@"%@…（节点预算耗尽，已截断）\n", DKIndent(depth + 1)];
+            return;
+        }
+        (*nodeBudget)--;
+        DKAppendViewTreeText(subview, depth + 1, out, vc, nodeBudget);
+    }
 }
 
 static NSDictionary *DKWindowJSON(UIWindow *window) {
@@ -327,10 +372,9 @@ static NSArray *DKAncestorChain(UIView *view) {
 }
 
 static void DKAppendVCText(UIViewController *vc, NSUInteger depth, NSMutableString *out, NSHashTable *seen) {
-    if (!vc || [seen containsObject:vc]) return;
+    if (!vc || depth > kDKCaptureMaxDepth || [seen containsObject:vc]) return;
     [seen addObject:vc];
-    NSMutableString *indent = [NSMutableString string];
-    for (NSUInteger i = 0; i < depth; i++) [indent appendString:@"  "];
+    NSString *indent = DKIndent(depth);
     BOOL loaded = vc.isViewLoaded;
     UIView *view = loaded ? vc.view : nil;
     [out appendFormat:@"%@%@ %@ viewLoaded=%@ view=%@ %@ frame=%@\n",
@@ -362,6 +406,10 @@ static void DKAppendVCText(UIViewController *vc, NSUInteger depth, NSMutableStri
 // 且浮层铺满全屏时主窗口截图一切正常。
 static NSData *DKScreenshotPNG(UIWindow *targetWindow) {
     if (!targetWindow) return NSData.data;
+    CGSize size = targetWindow.bounds.size;
+    if (!isfinite(size.width) || !isfinite(size.height) || size.width <= 0 || size.height <= 0) {
+        return NSData.data; // 零尺寸建上下文会拿到 nil context，后续绘制踩雷
+    }
 
     NSArray<UIWindow *> *windows =
         [DKDebugActiveWindows() sortedArrayUsingComparator:^NSComparisonResult(UIWindow *a, UIWindow *b) {
@@ -370,10 +418,25 @@ static NSData *DKScreenshotPNG(UIWindow *targetWindow) {
         }];
     if (windows.count == 0) windows = @[ targetWindow ];
 
-    UIGraphicsBeginImageContextWithOptions(targetWindow.bounds.size, NO, 0);
+    UIGraphicsBeginImageContextWithOptions(size, NO, 0);
+    CGContextRef context = UIGraphicsGetCurrentContext();
+    if (!context) {
+        UIGraphicsEndImageContext();
+        return NSData.data;
+    }
     for (UIWindow *window in windows) {
-        BOOL drew = [window drawViewHierarchyInRect:window.bounds afterScreenUpdates:NO];
-        if (!drew) [window.layer renderInContext:UIGraphicsGetCurrentContext()];
+        // 按窗口在屏幕上的原点偏移绘制：浮层窗口 frame 原点不为零时，
+        // 旧代码一律画在 (0,0)，截图里的位置是错的。
+        CGRect rect = CGRectMake(window.frame.origin.x - targetWindow.frame.origin.x,
+                                 window.frame.origin.y - targetWindow.frame.origin.y,
+                                 window.bounds.size.width, window.bounds.size.height);
+        BOOL drew = [window drawViewHierarchyInRect:rect afterScreenUpdates:NO];
+        if (!drew) {
+            CGContextSaveGState(context);
+            CGContextTranslateCTM(context, rect.origin.x, rect.origin.y);
+            [window.layer renderInContext:context];
+            CGContextRestoreGState(context);
+        }
     }
     UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
     UIGraphicsEndImageContext();
@@ -393,21 +456,21 @@ static void DKCollectClassAndSupers(Class cls, NSMutableSet<NSString *> *names) 
 }
 
 // 递归收集视图子树里每个 view 及其 layer 的类（含继承链）。
-static void DKCollectPageClassesFromView(UIView *view, NSMutableSet<NSString *> *names) {
-    if (!view) return;
+static void DKCollectPageClassesFromView(UIView *view, NSMutableSet<NSString *> *names, NSUInteger depth) {
+    if (!view || depth > kDKCaptureMaxDepth) return;
     DKCollectClassAndSupers(object_getClass(view), names);
     DKCollectClassAndSupers(object_getClass(view.layer), names);
-    for (UIView *sub in view.subviews) DKCollectPageClassesFromView(sub, names);
+    for (UIView *sub in view.subviews) DKCollectPageClassesFromView(sub, names, depth + 1);
 }
 
 // 递归收集 VC 树（child + presented）里每个 VC 及其已加载 view 的类（含继承链）。
-static void DKCollectPageClassesFromVC(UIViewController *vc, NSMutableSet<NSString *> *names, NSHashTable *seen) {
-    if (!vc || [seen containsObject:vc]) return;
+static void DKCollectPageClassesFromVC(UIViewController *vc, NSMutableSet<NSString *> *names, NSHashTable *seen, NSUInteger depth) {
+    if (!vc || depth > kDKCaptureMaxDepth || [seen containsObject:vc]) return;
     [seen addObject:vc];
     DKCollectClassAndSupers(object_getClass(vc), names);
     if (vc.isViewLoaded) DKCollectClassAndSupers(object_getClass(vc.view), names);
-    for (UIViewController *child in vc.childViewControllers) DKCollectPageClassesFromVC(child, names, seen);
-    if (vc.presentedViewController) DKCollectPageClassesFromVC(vc.presentedViewController, names, seen);
+    for (UIViewController *child in vc.childViewControllers) DKCollectPageClassesFromVC(child, names, seen, depth + 1);
+    if (vc.presentedViewController) DKCollectPageClassesFromVC(vc.presentedViewController, names, seen, depth + 1);
 }
 
 static NSDictionary *DKDebugMetadata(UIWindow *targetWindow, CGPoint point) {
@@ -450,12 +513,14 @@ DKDebugExportContext *DKDebugCaptureContext(UIWindow *targetWindow, CGPoint poin
     NSMutableSet<NSString *> *pageClasses = [NSMutableSet set];
     NSHashTable *seenClassVCs = [NSHashTable weakObjectsHashTable];
 
+    NSUInteger jsonBudget = kDKCaptureMaxNodes;
+    NSUInteger textBudget = kDKCaptureMaxNodes;
     for (UIWindow *window in windows) {
         [windowsJSON addObject:DKWindowJSON(window)];
-        [treeJSON addObject:DKViewTreeJSON(window, 0, layersJSON)];
-        DKAppendViewTreeText(window, 0, treeText);
-        DKCollectPageClassesFromView(window, pageClasses);
-        DKCollectPageClassesFromVC(window.rootViewController, pageClasses, seenClassVCs);
+        [treeJSON addObject:DKViewTreeJSON(window, 0, layersJSON, nil, &jsonBudget)];
+        DKAppendViewTreeText(window, 0, treeText, nil, &textBudget);
+        DKCollectPageClassesFromView(window, pageClasses, 0);
+        DKCollectPageClassesFromVC(window.rootViewController, pageClasses, seenClassVCs, 0);
         if (window.rootViewController) {
             [vcText appendFormat:@"Window %@ %@\n", DKClassName(window), DKStringFromPointer((__bridge const void *)window)];
             DKAppendVCText(window.rootViewController, 1, vcText, seenVCs);

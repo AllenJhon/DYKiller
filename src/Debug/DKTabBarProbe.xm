@@ -60,6 +60,23 @@ static id DKProbeValue(id object, NSString *key) {
     }
 }
 
+// KVC 读到的值类型不可信：声明成 UIView/NSArray 前先验类型，
+// 否则抖音改字段类型时探针会因 unrecognized selector 崩在导出路径上。
+static UIView *DKProbeValueView(id object, NSString *key) {
+    id value = DKProbeValue(object, key);
+    return [value isKindOfClass:UIView.class] ? value : nil;
+}
+
+static NSArray *DKProbeValueArray(id object, NSString *key) {
+    id value = DKProbeValue(object, key);
+    return [value isKindOfClass:NSArray.class] ? value : nil;
+}
+
+// DKDebugTargetWindow() 可为 nil，arrayWithObject:nil 直接抛异常。
+static NSMutableArray<UIView *> *DKProbeBFSQueue(UIView *root) {
+    return root ? [NSMutableArray arrayWithObject:root] : [NSMutableArray array];
+}
+
 static NSString *DKProbeDesc(id object) {
     if (!object) return @"(nil)";
     return [NSString stringWithFormat:@"%@ %p", NSStringFromClass([object class]), object];
@@ -83,25 +100,36 @@ static NSString *DKProbeStyleName(UIUserInterfaceStyle style) {
     }
 }
 
-static UIView *DKProbeFindSubview(UIView *root, NSString *className) {
+static UIView *DKProbeFindSubviewAtDepth(UIView *root, NSString *className, NSUInteger depth) {
+    if (depth > 64) return nil;
     for (UIView *subview in root.subviews) {
         if ([NSStringFromClass(subview.class) containsString:className]) return subview;
-        UIView *found = DKProbeFindSubview(subview, className);
+        UIView *found = DKProbeFindSubviewAtDepth(subview, className, depth + 1);
         if (found) return found;
     }
     return nil;
 }
 
+static UIView *DKProbeFindSubview(UIView *root, NSString *className) {
+    return DKProbeFindSubviewAtDepth(root, className, 0);
+}
+
 /// 只收直接命中的层，不再向命中层内部下探，避免内部类名含同一子串时重复计数。
-static NSArray<UIView *> *DKProbeFindSubviews(UIView *root, NSString *className) {
-    NSMutableArray<UIView *> *result = [NSMutableArray array];
+static void DKProbeCollectSubviews(UIView *root, NSString *className,
+                                   NSMutableArray<UIView *> *result, NSUInteger depth) {
+    if (depth > 64) return;
     for (UIView *subview in root.subviews) {
         if ([NSStringFromClass(subview.class) containsString:className]) {
             [result addObject:subview];
         } else {
-            [result addObjectsFromArray:DKProbeFindSubviews(subview, className)];
+            DKProbeCollectSubviews(subview, className, result, depth + 1);
         }
     }
+}
+
+static NSArray<UIView *> *DKProbeFindSubviews(UIView *root, NSString *className) {
+    NSMutableArray<UIView *> *result = [NSMutableArray array];
+    DKProbeCollectSubviews(root, className, result, 0);
     return result;
 }
 
@@ -110,9 +138,11 @@ static UITabBarController *DKProbeTabBarController(void) {
     if (!root) return nil;
 
     NSMutableArray<UIViewController *> *queue = [NSMutableArray arrayWithObject:root];
-    while (queue.count > 0) {
-        UIViewController *vc = queue.firstObject;
-        [queue removeObjectAtIndex:0];
+    NSHashTable *seen = [NSHashTable hashTableWithOptions:NSHashTableObjectPointerPersonality];
+    for (NSUInteger head = 0; head < queue.count && head < 4096; head++) {
+        UIViewController *vc = queue[head];
+        if ([seen containsObject:vc]) continue;
+        [seen addObject:vc];
         if ([vc isKindOfClass:UITabBarController.class]) return (UITabBarController *)vc;
         [queue addObjectsFromArray:vc.childViewControllers];
         if (vc.presentedViewController) [queue addObject:vc.presentedViewController];
@@ -298,10 +328,9 @@ static void DKProbeAppendWindows(NSMutableString *out) {
         if (window.windowLevel == UIWindowLevelNormal) continue;
 
         // 浮层窗口里若也有视频容器，它不在几何作用域内，frame 该保持抖音自己的值。
-        NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:window];
-        while (queue.count > 0) {
-            UIView *node = queue.firstObject;
-            [queue removeObjectAtIndex:0];
+        NSMutableArray<UIView *> *queue = DKProbeBFSQueue(window);
+        for (NSUInteger queueHead = 0; queueHead < queue.count && queueHead < 50000; queueHead++) {
+            UIView *node = queue[queueHead];
 
             if (playerCls && [node.nextResponder isKindOfClass:playerCls]) {
                 [out appendFormat:@"    内含播放器容器 = %@ frame=%@  父视图=%@（不在几何作用域）\n",
@@ -339,6 +368,7 @@ static UIColor *DKProbePanelBaseColor(UIView *slot) {
                 return color;
             }
             for (UIView *sub in node.subviews) {
+                if (next.count >= 8192) break;
                 if (![sub isKindOfClass:UIVisualEffectView.class]) [next addObject:sub];
             }
         }
@@ -357,7 +387,8 @@ static BOOL DKProbeColorMatches(UIColor *color, UIColor *base) {
     return fabs(r1 - r2) <= 1.0 / 255.0 && fabs(g1 - g2) <= 1.0 / 255.0 && fabs(b1 - b2) <= 1.0 / 255.0;
 }
 
-static void DKProbeCollectCovers(UIView *view, UIColor *base, NSMutableArray<UIView *> *out) {
+static void DKProbeCollectCoversAtDepth(UIView *view, UIColor *base, NSMutableArray<UIView *> *out, NSUInteger depth) {
+    if (depth > 64 || out.count >= 512) return;
     for (UIView *sub in view.subviews) {
         if ([sub isKindOfClass:UIVisualEffectView.class]) continue;
         if (sub.hidden || sub.alpha < 0.01) continue;
@@ -366,8 +397,12 @@ static void DKProbeCollectCovers(UIView *view, UIColor *base, NSMutableArray<UIV
             && (!base || DKProbeColorMatches(color, base))) {
             [out addObject:sub];
         }
-        DKProbeCollectCovers(sub, base, out);
+        DKProbeCollectCoversAtDepth(sub, base, out, depth + 1);
     }
+}
+
+static void DKProbeCollectCovers(UIView *view, UIColor *base, NSMutableArray<UIView *> *out) {
+    DKProbeCollectCoversAtDepth(view, base, out, 0);
 }
 
 // 输入区里还剩几块「满幅不透明底」：艾特面板、表情面板及其 tab 条的白底都该被实现层清掉，
@@ -657,10 +692,9 @@ static void DKProbeAppendCommentZoom(NSMutableString *out) {
     UIView *playerView = nil;
     UIView *hudView = nil;
     NSMutableArray<UIView *> *queue =
-        [NSMutableArray arrayWithObject:DKDebugTargetWindow()];
-    while (queue.count > 0) {
-        UIView *node = queue.firstObject;
-        [queue removeObjectAtIndex:0];
+        DKProbeBFSQueue(DKDebugTargetWindow());
+    for (NSUInteger queueHead = 0; queueHead < queue.count && queueHead < 50000; queueHead++) {
+        UIView *node = queue[queueHead];
 
         UIResponder *owner = node.nextResponder;
         if (!fullView && fullCls && [owner isKindOfClass:fullCls]) fullView = node;
@@ -706,19 +740,20 @@ static void DKProbeAppendCommentZoom(NSMutableString *out) {
 
 // 玻璃底栏显隐的镜像源。抖音那套显隐逻辑最终都汇聚到这里的 hidden/alpha。
 static void DKProbeAppendDouyinBar(NSMutableString *out, UITabBarController *controller) {
-    UIView *bar = DKProbeValue(controller, @"awe_tabBar");
+    UIView *bar = DKProbeValueView(controller, @"awe_tabBar");
     [out appendFormat:@"awe_tabBar           = %@\n", DKProbeDesc(bar)];
     if (bar) {
         [out appendFormat:@"  hidden=%@  alpha=%.3f  frame=%@\n",
          bar.isHidden ? @"YES" : @"NO", bar.alpha, NSStringFromCGRect(bar.frame)];
     }
 
-    NSArray *buttons = DKProbeValue(controller, @"buttons");
+    NSArray *buttons = DKProbeValueArray(controller, @"buttons");
     [out appendFormat:@"buttons.count        = %lu\n", (unsigned long)buttons.count];
     for (id button in buttons) {
         UIView *view = [button isKindOfClass:UIView.class] ? button : nil;
         id label = DKProbeValue(DKProbeValue(button, @"innerView"), @"label");
-        NSString *title = DKProbeValue(label, @"text");
+        id rawTitle = DKProbeValue(label, @"text");
+        NSString *title = [rawTitle isKindOfClass:NSString.class] ? rawTitle : nil;
         // 文字色是内容取色的判据输入：抖音每页重算它，首页白、浅色列表页近黑。
         // tabID 是「移除底栏项目」认人的依据；「本插件移除」表示 hidden 由该功能写入。
         [out appendFormat:@"  %@ 文字=%@ 文字色=%@ hidden=%@%@ type=%@ tabID=%@ validIndex=%@ frame=%@\n",
@@ -764,10 +799,9 @@ static void DKProbeAppendShareInput(NSMutableString *out) {
     Class toolbarCls = NSClassFromString(@"AWEIMShareInputEmoticonToolBarView");
     UIView *overlay = nil;
     UIView *toolbar = nil;
-    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:DKDebugTargetWindow()];
-    while (queue.count > 0) {
-        UIView *node = queue.firstObject;
-        [queue removeObjectAtIndex:0];
+    NSMutableArray<UIView *> *queue = DKProbeBFSQueue(DKDebugTargetWindow());
+    for (NSUInteger queueHead = 0; queueHead < queue.count && queueHead < 50000; queueHead++) {
+        UIView *node = queue[queueHead];
         if (overlayCls && !overlay && [node isKindOfClass:overlayCls]) overlay = node;
         if (toolbarCls && !toolbar && [node isKindOfClass:toolbarCls]) toolbar = node;
         if (overlay && toolbar) break;
@@ -795,7 +829,7 @@ static void DKProbeAppendShareInput(NSMutableString *out) {
             }
         }
         NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:overlay];
-        while (stack.count > 0) {
+        for (NSUInteger visited = 0; stack.count > 0 && visited < 20000; visited++) {
             UIView *node = stack.lastObject;
             [stack removeLastObject];
             NSString *className = NSStringFromClass(node.class);
@@ -823,7 +857,7 @@ static void DKProbeAppendShareInput(NSMutableString *out) {
     [out appendFormat:@"表情栏             = %@  hidden=%@\n",
      DKProbeDesc(toolbar), toolbar.hidden ? @"YES" : @"NO"];
     if (toolbar) {
-        UIView *slot = DKProbeValue(toolbar, @"inputControlBar");
+        UIView *slot = DKProbeValueView(toolbar, @"inputControlBar");
         if (!slot) {
             for (UIView *sub in toolbar.subviews) {
                 CGFloat height = CGRectGetHeight(sub.bounds);
@@ -889,10 +923,9 @@ static void DKProbeAppendFrozenMedia(NSMutableString *out) {
     Class playerCls = NSClassFromString(@"AWEDPlayerViewController_Merge");
     Class hudCls = NSClassFromString(@"AWEPlayInteractionViewController");
     NSUInteger found = 0;
-    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:window];
-    while (queue.count > 0) {
-        UIView *node = queue.firstObject;
-        [queue removeObjectAtIndex:0];
+    NSMutableArray<UIView *> *queue = DKProbeBFSQueue(window);
+    for (NSUInteger queueHead = 0; queueHead < queue.count && queueHead < 50000; queueHead++) {
+        UIView *node = queue[queueHead];
 
         if (hudCls && [node.nextResponder isKindOfClass:hudCls]) {
             [out appendFormat:@"HUD 根视图       = %@\n", DKProbeDesc(node)];
@@ -927,10 +960,9 @@ static void DKProbeAppendRichContent(NSMutableString *out) {
     Class containerCls = NSClassFromString(@"RichContentContainerViewController");
     NSUInteger found = 0;
     NSMutableArray<UIView *> *queue =
-        [NSMutableArray arrayWithObject:DKDebugTargetWindow()];
-    while (queue.count > 0) {
-        UIView *node = queue.firstObject;
-        [queue removeObjectAtIndex:0];
+        DKProbeBFSQueue(DKDebugTargetWindow());
+    for (NSUInteger queueHead = 0; queueHead < queue.count && queueHead < 50000; queueHead++) {
+        UIView *node = queue[queueHead];
 
         if (containerCls && [node.nextResponder isKindOfClass:containerCls]) {
             found++;
@@ -981,10 +1013,9 @@ static void DKProbeAppendFeed(NSMutableString *out) {
     UIWindow *window = DKDebugTargetWindow();
     Class tableCls = DKVideoFeedTableClass();
     NSMutableArray<UITableView *> *tables = [NSMutableArray array];
-    NSMutableArray<UIView *> *pending = [NSMutableArray arrayWithObject:window];
-    while (pending.count > 0) {
-        UIView *node = pending.firstObject;
-        [pending removeObjectAtIndex:0];
+    NSMutableArray<UIView *> *pending = DKProbeBFSQueue(window);
+    for (NSUInteger pendingHead = 0; pendingHead < pending.count && pendingHead < 50000; pendingHead++) {
+        UIView *node = pending[pendingHead];
         if (tableCls && [node isKindOfClass:tableCls]) {
             [tables addObject:(UITableView *)node];
             continue;
@@ -1034,9 +1065,8 @@ static void DKProbeAppendFeed(NSMutableString *out) {
              CGRectIsNull(rowRect) ? @"(未绑定)" : NSStringFromCGRect(rowRect),
              NSStringFromCGRect(windowRect), pageSized ? @"是" : @"否", contentSized ? @"是" : @"否"];
             NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithArray:cell.subviews];
-            while (queue.count > 0) {
-                UIView *node = queue.firstObject;
-                [queue removeObjectAtIndex:0];
+            for (NSUInteger queueHead = 0; queueHead < queue.count && queueHead < 50000; queueHead++) {
+                UIView *node = queue[queueHead];
                 if (hudCls && [node.nextResponder isKindOfClass:hudCls]) {
                     [out appendFormat:@"    HUD %@ frame=%@\n",
                      DKProbeDesc(node), NSStringFromCGRect(node.frame)];
@@ -1057,10 +1087,9 @@ static void DKProbeAppendLivePreview(NSMutableString *out) {
     Class containerCls = NSClassFromString(@"AWELivePreStream4LayerContainerView");
     NSMutableArray<UIView *> *containers = [NSMutableArray array];
     NSMutableArray<UIView *> *pending =
-        [NSMutableArray arrayWithObject:DKDebugTargetWindow()];
-    while (pending.count > 0) {
-        UIView *node = pending.firstObject;
-        [pending removeObjectAtIndex:0];
+        DKProbeBFSQueue(DKDebugTargetWindow());
+    for (NSUInteger pendingHead = 0; pendingHead < pending.count && pendingHead < 50000; pendingHead++) {
+        UIView *node = pending[pendingHead];
         if (containerCls && [node isKindOfClass:containerCls]) {
             [containers addObject:node];
             continue;
@@ -1099,16 +1128,16 @@ NSString *DKTabBarProbeReport(void) {
     DKProbeAppendWindows(out);
 
     [out appendString:@"\n----- AB 布局样式 -----\n"];
-    [out appendString:DKLayoutVariantStatus()];
+    [out appendString:DKLayoutVariantStatus() ?: @""];
 
     [out appendString:@"\n----- 内容过滤 -----\n"];
-    [out appendString:DKContentFilterDiagnostics()];
+    [out appendString:DKContentFilterDiagnostics() ?: @""];
 
     [out appendString:@"\n----- 双击打开评论区 -----\n"];
-    [out appendString:DKDoubleTapCommentDiagnostics()];
+    [out appendString:DKDoubleTapCommentDiagnostics() ?: @""];
 
     [out appendString:@"\n----- 媒体保存 -----\n"];
-    [out appendString:DKMediaSaveDiagnostics()];
+    [out appendString:DKMediaSaveDiagnostics() ?: @""];
 
     [out appendString:@"\n----- 评论面板玻璃 -----\n"];
     DKProbeAppendCommentGlass(out);
@@ -1117,7 +1146,7 @@ NSString *DKTabBarProbeReport(void) {
     DKProbeAppendCommentZoom(out);
 
     [out appendString:@"\n----- 评论区顶部 -----\n"];
-    [out appendString:DKCommentHeaderStatus()];
+    [out appendString:DKCommentHeaderStatus() ?: @""];
 
     [out appendString:@"\n----- 视频冻结 -----\n"];
     DKProbeAppendFrozenMedia(out);
@@ -1138,68 +1167,68 @@ NSString *DKTabBarProbeReport(void) {
     DKProbeAppendProgressContainer(out, DKDebugTargetWindow());
 
     [out appendString:@"\n----- 进度条常显 -----\n"];
-    [out appendString:DKProgressAlwaysVisibleStatus()];
+    [out appendString:DKProgressAlwaysVisibleStatus() ?: @""];
 
     [out appendString:@"\n----- 进度条只显示已播时长 -----\n"];
-    [out appendString:DKProgressPlayedOnlyStatus()];
+    [out appendString:DKProgressPlayedOnlyStatus() ?: @""];
 
     [out appendString:@"\n----- 显示视频时长 -----\n"];
-    [out appendString:DKProgressTimeStatus()];
+    [out appendString:DKProgressTimeStatus() ?: @""];
 
     [out appendString:@"\n----- 进度条与图片指示器上移 -----\n"];
-    [out appendString:DKProgressOffsetStatus()];
+    [out appendString:DKProgressOffsetStatus() ?: @""];
 
     [out appendString:@"\n----- 分享面板输入 -----\n"];
     DKProbeAppendShareInput(out);
 
     [out appendString:@"\n----- 互动按钮外观 -----\n"];
-    [out appendString:DKInteractionAppearanceStatus()];
+    [out appendString:DKInteractionAppearanceStatus() ?: @""];
     [out appendString:@"\n----- 互动按钮更换图标 -----\n"];
     [out appendFormat:@"%@\n", DKInteractionIconsStatus()];
 
     [out appendString:@"\n----- 昵称文案外观 -----\n"];
-    [out appendString:DKInfoAppearanceStatus()];
+    [out appendString:DKInfoAppearanceStatus() ?: @""];
 
     [out appendString:@"\n----- 发布时间与地区 -----\n"];
-    [out appendString:DKPublishInfoStatus()];
+    [out appendString:DKPublishInfoStatus() ?: @""];
 
     [out appendString:@"\n----- 弹幕改色 -----\n"];
-    [out appendString:DKDanmakuColorStatus()];
+    [out appendString:DKDanmakuColorStatus() ?: @""];
 
     [out appendString:@"\n----- 播放页精简 -----\n"];
-    [out appendString:DKPlaybackCleanStatus()];
-    [out appendString:DKPlaybackTopicStickerStatus()];
+    [out appendString:DKPlaybackCleanStatus() ?: @""];
+    [out appendString:DKPlaybackTopicStickerStatus() ?: @""];
 
     [out appendString:@"\n----- 倍速 -----\n"];
-    [out appendString:DKPlaybackSpeedStatus()];
+    [out appendString:DKPlaybackSpeedStatus() ?: @""];
 
     [out appendString:@"\n----- 朋友页精简 -----\n"];
-    [out appendString:DKFriendCleanStatus()];
+    [out appendString:DKFriendCleanStatus() ?: @""];
 
     [out appendString:@"\n----- 消息页精简 -----\n"];
-    [out appendString:DKMessageCleanStatus()];
+    [out appendString:DKMessageCleanStatus() ?: @""];
 
     [out appendString:@"\n----- 个人主页精简 -----\n"];
-    [out appendString:DKProfileCleanStatus()];
+    [out appendString:DKProfileCleanStatus() ?: @""];
 
     [out appendString:@"\n----- 长按菜单 -----\n"];
-    [out appendString:DKLongPressMenuStatus()];
+    [out appendString:DKLongPressMenuStatus() ?: @""];
 
     [out appendString:@"\n----- 顶栏透明度 -----\n"];
-    [out appendString:DKTopBarAlphaStatus()];
+    [out appendString:DKTopBarAlphaStatus() ?: @""];
 
     [out appendString:@"\n----- 顶栏液态玻璃 -----\n"];
-    [out appendString:DKTopBarGlassStatus()];
+    [out appendString:DKTopBarGlassStatus() ?: @""];
 
     [out appendString:@"\n----- 双列作品流 -----\n"];
-    [out appendString:DKDoubleColumnImmersionStatus()];
-    [out appendString:DKDoubleColumnCopilotStatus()];
+    [out appendString:DKDoubleColumnImmersionStatus() ?: @""];
+    [out appendString:DKDoubleColumnCopilotStatus() ?: @""];
 
     [out appendString:@"\n----- 未读红点 -----\n"];
-    [out appendString:DKUnreadBadgeStatus()];
+    [out appendString:DKUnreadBadgeStatus() ?: @""];
 
     [out appendString:@"\n----- 调整范围 -----\n"];
-    [out appendString:DKAdjustRangeStatus()];
+    [out appendString:DKAdjustRangeStatus() ?: @""];
 
     UITabBarController *controller = DKProbeTabBarController();
     if (!controller) {
@@ -1216,15 +1245,15 @@ NSString *DKTabBarProbeReport(void) {
 
     // 玻璃底栏关闭时，视频页底栏背景是否让位，以及三个判据输入。
     [out appendString:@"\n----- 底栏背景让位 -----\n"];
-    [out appendString:DKTabBarBackdropStatus()];
+    [out appendString:DKTabBarBackdropStatus() ?: @""];
 
     // 商城页与个人主页二级分页是否不再为底栏让出底部高度。
     [out appendString:@"\n----- 底栏页面沉浸 -----\n"];
-    [out appendString:DKTabBarPageImmersionStatus()];
+    [out appendString:DKTabBarPageImmersionStatus() ?: @""];
 
     // 外观定制：各项原文、自定义文字与覆盖层状态，判断改字与图标模式是否生效。
     [out appendString:@"\n----- 外观定制 -----\n"];
-    [out appendString:DKTabBarAppearanceStatus()];
+    [out appendString:DKTabBarAppearanceStatus() ?: @""];
 
     return out;
 }

@@ -8,6 +8,7 @@
 
 static const CGFloat kDKListenFilterPoseScale = 0.92;
 
+static char kDKListenGradientHiddenKey;
 static NSHashTable<AWEListenFeedViewController *> *gDKListenPages;
 static NSHashTable<AWEListenFeedContentFilterContainerView *> *gDKListenFilterContainers;
 
@@ -32,9 +33,19 @@ static void DKListenFilterCardsSync(AWEListenFeedContentFilterContainerView *con
         Class cardClass = objc_getClass("AWEListenFeedContentFilterView");
         for (UIView *card in container.contentFilterScrollView.subviews) {
             if (![card isKindOfClass:cardClass]) continue;
-            // 卡片原生底是一层渐变，有玻璃时不显示。
+            // 卡片原生底是一层渐变，有玻璃时不显示；只恢复本模块藏起的层，
+            // 宿主自己藏起的渐变在关闭功能后保持隐藏。
             for (CALayer *sublayer in card.layer.sublayers) {
-                if ([sublayer isKindOfClass:CAGradientLayer.class]) sublayer.hidden = on;
+                if (![sublayer isKindOfClass:CAGradientLayer.class]) continue;
+                if (on && !sublayer.hidden) {
+                    objc_setAssociatedObject(sublayer, &kDKListenGradientHiddenKey, @YES,
+                                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    sublayer.hidden = YES;
+                } else if (!on && objc_getAssociatedObject(sublayer, &kDKListenGradientHiddenKey)) {
+                    objc_setAssociatedObject(sublayer, &kDKListenGradientHiddenKey, nil,
+                                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    sublayer.hidden = NO;
+                }
             }
             if (on) {
                 [store placeGlassFor:card in:card frame:card.bounds shape:DKChatGlassShapeRounded
@@ -94,7 +105,8 @@ static void DKListenFilterRefresh(void) {
 
 - (void)finishFilterViewShow:(BOOL)show {
     %orig;
-    self.contentFilterContainerView.transform = CGAffineTransformIdentity;
+    // 功能关闭时不写 transform，避免覆盖原生终态。
+    if (DKListenGlassOn()) self.contentFilterContainerView.transform = CGAffineTransformIdentity;
 }
 
 %end

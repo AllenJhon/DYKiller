@@ -72,11 +72,11 @@ static char kDKChatGlassStoreKey;
 // 四角各自半径的圆角矩形。
 static UIBezierPath *DKChatRoundedPath(CGRect rect, CGFloat topLeft, CGFloat topRight,
                                        CGFloat bottomRight, CGFloat bottomLeft) {
-    CGFloat limit = MIN(CGRectGetWidth(rect), CGRectGetHeight(rect)) * 0.5;
-    topLeft = MIN(topLeft, limit);
-    topRight = MIN(topRight, limit);
-    bottomRight = MIN(bottomRight, limit);
-    bottomLeft = MIN(bottomLeft, limit);
+    CGFloat limit = MAX(0.0, MIN(CGRectGetWidth(rect), CGRectGetHeight(rect)) * 0.5);
+    topLeft = MAX(0.0, MIN(topLeft, limit));
+    topRight = MAX(0.0, MIN(topRight, limit));
+    bottomRight = MAX(0.0, MIN(bottomRight, limit));
+    bottomLeft = MAX(0.0, MIN(bottomLeft, limit));
     CGFloat minX = CGRectGetMinX(rect), maxX = CGRectGetMaxX(rect);
     CGFloat minY = CGRectGetMinY(rect), maxY = CGRectGetMaxY(rect);
     UIBezierPath *path = [UIBezierPath bezierPath];
@@ -115,6 +115,8 @@ static BOOL DKChatGlassSitsAtBack(UIView *glass, UIView *carrier) {
     NSMutableArray<DKChatGlassSlot *> *_slots;
     NSMutableArray<DKChatGlassMask *> *_masks;
     NSMutableSet *_wanted;
+    NSMapTable<UIView *, DKChatGlassBacking *> *_backingByView;
+    NSInteger _syncDepth;
     BOOL _clear;
     BOOL _animateSlotChanges;
     UIUserInterfaceStyle _style;
@@ -147,8 +149,21 @@ static BOOL DKChatGlassSitsAtBack(UIView *glass, UIView *carrier) {
         _slots = [NSMutableArray array];
         _masks = [NSMutableArray array];
         _wanted = [NSMutableSet set];
+        _backingByView = [NSMapTable weakToStrongObjectsMapTable];
     }
     return self;
+}
+
+// owner 直接释放而未经 removeStore 时，断开约束自引用环并摘掉残留玻璃/mask，
+// 否则 carrier 里的玻璃与 active 约束会互相持有泄漏。
+- (void)dealloc {
+    for (DKChatGlassSlot *slot in _slots) {
+        [NSLayoutConstraint deactivateConstraints:slot.pins ?: @[]];
+        [slot.glass removeFromSuperview];
+    }
+    for (DKChatGlassMask *mask in _masks) {
+        if (mask.view.layer.mask == mask.layer) mask.view.layer.mask = nil;
+    }
 }
 
 - (void)beginWithClear:(BOOL)clear style:(UIUserInterfaceStyle)style {
@@ -156,6 +171,9 @@ static BOOL DKChatGlassSitsAtBack(UIView *glass, UIView *carrier) {
 }
 
 - (void)beginWithClear:(BOOL)clear style:(UIUserInterfaceStyle)style animateSlotChanges:(BOOL)animate {
+    // 嵌套 begin 只加深度：不重复开 CATransaction、不清掉外层已声明的 wanted。
+    if (_syncDepth > 0) { _syncDepth++; return; }
+    _syncDepth = 1;
     _syncing = YES;
     _clear = clear;
     _style = style;
@@ -166,6 +184,8 @@ static BOOL DKChatGlassSitsAtBack(UIView *glass, UIView *carrier) {
 }
 
 - (void)end {
+    if (_syncDepth <= 0) return;
+    if (--_syncDepth > 0) return;
     for (DKChatGlassLayerBacking *backing in _layerBackings.copy) {
         if ([_wanted containsObject:backing]) continue;
         if (backing.layer && (!backing.layer.fillColor || CGColorGetAlpha(backing.layer.fillColor) == 0.0)) {
@@ -183,6 +203,8 @@ static BOOL DKChatGlassSitsAtBack(UIView *glass, UIView *carrier) {
         if (_animateSlotChanges) {
             [self retireSlot:slot toFrame:slot.glass.frame];
         } else {
+            [NSLayoutConstraint deactivateConstraints:slot.pins ?: @[]];
+            slot.pins = nil;
             [slot.glass removeFromSuperview];
             [_slots removeObject:slot];
         }
@@ -195,6 +217,7 @@ static BOOL DKChatGlassSitsAtBack(UIView *glass, UIView *carrier) {
     for (DKChatGlassBacking *backing in _backings.copy) {
         if ([_wanted containsObject:backing]) continue;
         [self restoreBacking:backing];
+        if (backing.view) [_backingByView removeObjectForKey:backing.view];
         [_backings removeObject:backing];
     }
     [_wanted removeAllObjects];
@@ -238,7 +261,15 @@ static BOOL DKChatGlassSitsAtBack(UIView *glass, UIView *carrier) {
 }
 
 - (DKChatGlassBacking *)backingOfView:(UIView *)view {
-    for (DKChatGlassBacking *backing in _backings) if (backing.view == view) return backing;
+    if (!view) return nil;
+    DKChatGlassBacking *backing = [_backingByView objectForKey:view];
+    if (backing && backing.view == view) return backing;
+    for (DKChatGlassBacking *item in _backings) {
+        if (item.view == view) {
+            [_backingByView setObject:item forKey:view];
+            return item;
+        }
+    }
     return nil;
 }
 
@@ -255,10 +286,12 @@ static BOOL DKChatGlassSitsAtBack(UIView *glass, UIView *carrier) {
         backing.color = view.backgroundColor;
         backing.opaque = view.opaque;
         [_backings addObject:backing];
+        [_backingByView setObject:backing forKey:view];
     }
     [_wanted addObject:backing];
     // 宿主重写的底色与材质成为关闭功能后的恢复值。
     if (view.backgroundColor && ![view.backgroundColor isEqual:UIColor.clearColor]) backing.color = view.backgroundColor;
+    else if (!view.backgroundColor) backing.color = nil; // 我们写的是 clear，nil 是宿主主动清掉的基线
     if (view.opaque) backing.opaque = YES;
     if ([view isKindOfClass:UIVisualEffectView.class]) {
         UIVisualEffectView *blur = (id)view;
@@ -302,6 +335,8 @@ static BOOL DKChatGlassSitsAtBack(UIView *glass, UIView *carrier) {
 }
 
 - (void)removeSlot:(DKChatGlassSlot *)slot {
+    [NSLayoutConstraint deactivateConstraints:slot.pins ?: @[]];
+    slot.pins = nil;
     [_slots removeObject:slot];
 }
 
@@ -360,11 +395,11 @@ static BOOL DKChatGlassSitsAtBack(UIView *glass, UIView *carrier) {
     // 约束另一端的视图被宿主移出层级时约束随之失效，下一轮重新贴上。
     BOOL pinned = slot.pins.count > 0;
     for (NSLayoutConstraint *pin in slot.pins) pinned = pinned && pin.active;
-    if (!pinned) {
+    if (!pinned && constraints) {
         [NSLayoutConstraint deactivateConstraints:slot.pins ?: @[]];
         slot.glass.translatesAutoresizingMaskIntoConstraints = NO;
         slot.pins = constraints(slot.glass);
-        [NSLayoutConstraint activateConstraints:slot.pins];
+        if (slot.pins.count) [NSLayoutConstraint activateConstraints:slot.pins];
     }
     [self configureSlot:slot shape:shape radius:radius interactive:interactive tint:nil];
     return slot.glass;
@@ -399,6 +434,7 @@ static BOOL DKChatGlassSitsAtBack(UIView *glass, UIView *carrier) {
                radius:(CGFloat)radius
           interactive:(BOOL)interactive
                  tint:(UIColor *)tint {
+    if (!isfinite(radius) || radius < 0.0) radius = 0.0;
     DKChatGlassView *glass = slot.glass;
     if (!slot.configured || slot.shape != shape || slot.radius != radius) {
         slot.shape = shape;
@@ -444,6 +480,7 @@ static BOOL DKChatGlassSitsAtBack(UIView *glass, UIView *carrier) {
     [_wanted addObject:mask];
     // mask 的坐标系是 view 的可见区域（bounds），滚动视图的 bounds 原点随滚动变化，路径按它换算。
     CGRect rect = [glass.superview convertRect:glass.frame toView:view];
+    if (!DKChatRectIsFinite(rect) || CGRectIsEmpty(rect)) return;
     rect.origin.x -= CGRectGetMinX(view.bounds);
     rect.origin.y -= CGRectGetMinY(view.bounds);
     UIBezierPath *path = DKChatRoundedPath(rect,

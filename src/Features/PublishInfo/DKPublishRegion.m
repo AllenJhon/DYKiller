@@ -105,7 +105,7 @@ static void DKGeoNamesFetch(NSString *geonameId, NSString *username, void (^reso
                                                     completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         NSString *name = nil;
         NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
-        if (!error && status == 200 && data.length) {
+        if (!error && status == 200 && data.length && data.length <= 1024 * 1024) {
             id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
             // 账号未启用、额度用尽等错误以 status 对象返回。
             if ([json isKindOfClass:NSDictionary.class] && !json[@"status"]) name = DKGeoNamesCompose(json);
@@ -113,6 +113,16 @@ static void DKGeoNamesFetch(NSString *geonameId, NSString *username, void (^reso
         dispatch_async(dispatch_get_main_queue(), ^{
             [DKInFlight() removeObject:geonameId];
             if (!name) {
+                // 失败记录封顶：超限时清掉过期记录，避免无限累积。
+                if (DKFailures().count >= 300) {
+                    NSDate *cutoff = [NSDate dateWithTimeIntervalSinceNow:-kDKGeoNamesRetryInterval];
+                    for (NSString *key in DKFailures().allKeys) {
+                        if ([DKFailures()[key] compare:cutoff] == NSOrderedAscending) {
+                            [DKFailures() removeObjectForKey:key];
+                        }
+                    }
+                    if (DKFailures().count >= 300) [DKFailures() removeAllObjects];
+                }
                 DKFailures()[failureKey] = [NSDate date];
                 return;
             }
@@ -140,7 +150,7 @@ NSString *DKPublishRegionName(NSString *cityCode, NSString *region, NSString *ip
     BOOL domestic = !country || [@[ @"CN", @"HK", @"MO", @"TW" ] containsObject:country];
     if (domestic) return DKPublishRegionChinaName(code) ?: attribution ?: DKPublishRegionCountryName(country);
 
-    if (DKAsciiDigits(code) && code.integerValue > 0) {
+    if (code.length <= 10 && DKAsciiDigits(code) && code.integerValue > 0) {
         NSString *cached = [DKForeignNames() objectForKey:code];
         if (cached) return cached;
         NSString *user = DKTrimmed(username);

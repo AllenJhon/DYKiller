@@ -9,6 +9,7 @@ static NSHashTable<AWEDProgressStateChangeContainer *> *gDKUnderlineStates;
 static NSHashTable<AWEDProgressFeedContainer *> *gDKUnderlineFeeds;
 static NSHashTable<UIView *> *gDKUnderlineViews;
 static NSMapTable<UIView *, UIView *> *gDKPureUnderlines;
+static char kDKUnderlineHiddenByUsKey;
 
 static UIView *DKPureProgressUnderline(UIView *container) {
     Class sliderClass = NSClassFromString(@"AWEFeedProgressSlider");
@@ -56,8 +57,21 @@ void DKProgressUnderlineRefresh(void) {
 
 - (void)updateProgressSliderUnderView {
     [gDKUnderlineStates addObject:self];
+    UIView *underline = [self progressSliderUnderView];
+    if (!DKVideoFullscreenOn()
+        && objc_getAssociatedObject(underline, &kDKUnderlineHiddenByUsKey)) {
+        // 先交还我们藏起的底边，再由原生决定显隐，避免关闭后永久隐藏。
+        objc_setAssociatedObject(underline, &kDKUnderlineHiddenByUsKey, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        underline.hidden = NO;
+    }
     %orig;
-    if (DKVideoFullscreenOn()) [self progressSliderUnderView].hidden = YES;
+    if (DKVideoFullscreenOn()) {
+        underline = [self progressSliderUnderView];
+        objc_setAssociatedObject(underline, &kDKUnderlineHiddenByUsKey, @YES,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        underline.hidden = YES;
+    }
 }
 
 %end

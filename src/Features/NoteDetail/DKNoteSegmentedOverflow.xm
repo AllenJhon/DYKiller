@@ -97,6 +97,16 @@ void DKNoteSetSegmentedOverflow(UIView *bar, BOOL enabled) {
         objc_setAssociatedObject(bar, &kDKNoteSegmentedOverflowKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         gDKNoteOverflowBar = bar;
     }
+    // 宿主可能换掉 headerView 或重新打开裁剪；每次同步都对齐当前状态。
+    if (pager.clipsToBounds) pager.clipsToBounds = NO;
+    if ([holder respondsToSelector:@selector(headerView)]) {
+        UIView *header = holder.headerView;
+        if (header != state.header) {
+            DKAdjustFade(state.header, 1.0, CGSizeZero);
+            state.header = header;
+        }
+        DKAdjustFade(state.header, 0.0, CGSizeZero);
+    }
     [state selectList:holder.tabSelectedScrollView];
 }
 

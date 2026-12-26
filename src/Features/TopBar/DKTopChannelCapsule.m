@@ -48,10 +48,15 @@ static UIGlassEffect *DKTopBarGlassMakeEffect(DKTopBarGlassMaterial material, UI
 
 void DKTopBarGlassApplyMaterial(UIVisualEffectView *glass, DKTopBarGlassMaterial material, UIColor *tint,
                                 BOOL interactive) {
-    NSInteger signature = (material.clear ? 1 : 0) | (material.lightContent ? 2 : 0);
-    NSNumber *installed = objc_getAssociatedObject(glass, &kDKGlassMaterialKey);
-    if (installed && installed.integerValue == signature) return;
-    objc_setAssociatedObject(glass, &kDKGlassMaterialKey, @(signature), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSInteger signature = (material.clear ? 1 : 0) | (material.lightContent ? 2 : 0)
+        | (interactive ? 4 : 0);
+    NSArray *installed = objc_getAssociatedObject(glass, &kDKGlassMaterialKey);
+    // 签名须含 interactive 与 tint，否则同材质下这两项变化会被吞掉。
+    if (installed && [installed[0] integerValue] == signature
+        && ((installed[1] == [NSNull null] && !tint) || [installed[1] isEqual:tint])) return;
+    objc_setAssociatedObject(glass, &kDKGlassMaterialKey,
+                             @[ @(signature), tint ?: (id)[NSNull null] ],
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     // Clear 对 overrideUserInterfaceStyle 不敏感，深色靠染色；Regular 靠外观。
     UIColor *resolved = tint ?: (material.clear && !material.lightContent
@@ -417,9 +422,12 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
             _hoverIndex = control.selectedIndex;
             scrollView.panGestureRecognizer.enabled = NO;
             // 手指还压在选中频道上，撤掉它的点按，避免松手触发原生的重复点击刷新。
-            AWEHPTopTabItemView *selected = (AWEHPTopTabItemView *)[self items][control.selectedIndex];
-            selected.singleTap.enabled = NO;
-            selected.singleTap.enabled = YES;
+            NSArray<UIView *> *items = [self items];
+            if (control.selectedIndex >= 0 && control.selectedIndex < (NSInteger)items.count) {
+                AWEHPTopTabItemView *selected = (AWEHPTopTabItemView *)items[control.selectedIndex];
+                selected.singleTap.enabled = NO;
+                selected.singleTap.enabled = YES;
+            }
             [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
             [self updateDragTarget];
             [self placePillAnimated:YES];

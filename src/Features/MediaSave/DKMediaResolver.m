@@ -20,7 +20,14 @@ static NSArray<NSString *> *DKStrings(id value) {
 
 static NSDictionary *DKURLModel(id model) {
     if (!model) return nil;
+    if ([model isKindOfClass:NSString.class]) model = @{@"originURLList": @[model]};
     NSArray<NSString *> *urls = DKStrings(DKMediaValue(model, @"originURLList"));
+    // 音乐等模型有时只有 urlList，没有 originURLList。
+    if (!urls.count) urls = DKStrings(DKMediaValue(model, @"urlList"));
+    if (!urls.count) {
+        id single = DKMediaValue(model, @"url");
+        if ([single isKindOfClass:NSString.class] && [single length]) urls = @[single];
+    }
     if (!urls.count) return nil;
     NSMutableDictionary *dict = [@{@"urls": urls} mutableCopy];
     id key = DKMediaValue(model, @"URLKey");
@@ -65,7 +72,10 @@ NSDictionary *DKResolveAweme(id aweme) {
     dict[@"animated"] = @(DKMediaValue(aweme, @"animatedImageVideoInfo") != nil);
     NSDictionary *video = DKVideo(DKMediaValue(aweme, @"video"));
     if (video) dict[@"video"] = video;
-    NSDictionary *music = DKURLModel(DKMediaValue(DKMediaValue(aweme, @"music"), @"playURL"));
+    id musicModel = DKMediaValue(aweme, @"music");
+    NSDictionary *music = DKURLModel(DKMediaValue(musicModel, @"playURL"));
+    if (!music) music = DKURLModel(DKMediaValue(musicModel, @"playUrl"));
+    if (!music) music = DKURLModel(DKMediaValue(musicModel, @"audioURL"));
     if (music) dict[@"music"] = music;
     NSMutableArray *images = [NSMutableArray array];
     id album = DKMediaValue(aweme, @"albumImages");

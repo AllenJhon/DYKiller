@@ -227,7 +227,10 @@ static double DKChatAnchorPadding(id component, double padding) {
     UIView *bubble = DKChatInputObjectIvar(component, "_tipsContainer");
     if (!DKChatInputIsKind(bubble, @"AWEIMAnchorBubbleView")) return padding;
     CGFloat inset = DKChatInputGlassWanted(DKChatInputController(component)) ? kDKChatTopGap : 0.0;
-    objc_setAssociatedObject(bubble, &kDKChatAnchorInsetKey, inset > 0.0 ? @(inset) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSNumber *stored = objc_getAssociatedObject(bubble, &kDKChatAnchorInsetKey);
+    if ((inset > 0.0) != (stored != nil) || fabs(stored.doubleValue - inset) > 0.001) {
+        objc_setAssociatedObject(bubble, &kDKChatAnchorInsetKey, inset > 0.0 ? @(inset) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     return padding + inset;
 }
 
@@ -344,6 +347,8 @@ void DKChatFloatingGlassRefresh(void) {
 }
 - (void)setBackgroundColor:(UIColor *)color {
     %orig;
+    // store 清底色写的 clear 会重入这里；clear/nil 无需全同步，出现与布局回调仍会同步。
+    if (!color || [color isEqual:UIColor.clearColor]) return;
     DKChatBottomTipsSync(self);
 }
 %end
@@ -364,6 +369,7 @@ void DKChatFloatingGlassRefresh(void) {
 }
 - (void)setFillColor:(UIColor *)color {
     %orig;
+    if (!color || [color isEqual:UIColor.clearColor]) return;
     DKChatAnchorBubbleSync(self);
 }
 %end

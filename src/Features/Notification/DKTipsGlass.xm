@@ -32,13 +32,19 @@ static BOOL DKTipsGlassEnabled(void) {
 
 // 各提示只登记业务身份与底板，材质及恢复由同一条路径处理。
 static UIView *DKTipsGlassPlate(UIView *host) {
-    if ([host isKindOfClass:NSClassFromString(@"AFDSnackBar")]) {
+    // 每次布局都走这里；类对象缓存，查不到不缓存以便迟到加载后重试。
+    static Class snackBarClass, noticeClass, customViewClass, interactionClass;
+    if (!snackBarClass) snackBarClass = NSClassFromString(@"AFDSnackBar");
+    if (!noticeClass) noticeClass = NSClassFromString(@"AWEFavoriteNoticeView");
+    if (!customViewClass) customViewClass = NSClassFromString(@"AFDSnackBarCustomView");
+    if (!interactionClass) interactionClass = NSClassFromString(@"AWEPlayInteractionSnackBar");
+    if (snackBarClass && [host isKindOfClass:snackBarClass]) {
         AFDSnackBar *bar = (AFDSnackBar *)host;
-        if ([bar.delegate isKindOfClass:NSClassFromString(@"AWEFavoriteNoticeView")]
-            && [bar.bodyView isKindOfClass:NSClassFromString(@"AFDSnackBarCustomView")]) {
+        if (noticeClass && [bar.delegate isKindOfClass:noticeClass]
+            && customViewClass && [bar.bodyView isKindOfClass:customViewClass]) {
             return bar.bodyView;
         }
-    } else if ([host isKindOfClass:NSClassFromString(@"AWEPlayInteractionSnackBar")]) {
+    } else if (interactionClass && [host isKindOfClass:interactionClass]) {
         AWEPlayInteractionSnackBar *bar = (AWEPlayInteractionSnackBar *)host;
         if ([bar.snakeBarConfig.identifier isEqualToString:@"ios_unfavorite_bottom_notification"]) {
             return host;
@@ -170,7 +176,9 @@ static void DKTipsGlassRefresh(void) {
 - (void)layoutSubviews {
     %orig;
     UIView *host = self.superview;
-    if ([host isKindOfClass:NSClassFromString(@"AFDSnackBar")]) {
+    static Class snackBarClass;
+    if (!snackBarClass) snackBarClass = NSClassFromString(@"AFDSnackBar");
+    if (snackBarClass && [host isKindOfClass:snackBarClass]) {
         if (@available(iOS 26.0, *)) DKTipsGlassSync(host);
     }
 }

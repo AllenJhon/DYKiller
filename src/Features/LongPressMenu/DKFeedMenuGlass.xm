@@ -121,10 +121,14 @@ static void DKFeedClearCardFill(UIView *background, UIVisualEffectView *shell) {
 static void DKFeedContentBackground(UIView *view, BOOL clear) {
     id original = objc_getAssociatedObject(view, &kDKContentBackgroundKey);
     if (clear) {
-        if (!original) objc_setAssociatedObject(view, &kDKContentBackgroundKey, view.backgroundColor ?: (id)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        // 宿主在清除期间换了非透明底色：更新恢复基线。
+        if (!original || (view.backgroundColor && CGColorGetAlpha(view.backgroundColor.CGColor) > 0
+                          && ![original isEqual:view.backgroundColor])) {
+            objc_setAssociatedObject(view, &kDKContentBackgroundKey, view.backgroundColor ?: (id)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         view.backgroundColor = UIColor.clearColor;
     } else if (original) {
-        if (view.backgroundColor && CGColorGetAlpha(view.backgroundColor.CGColor) == 0) view.backgroundColor = original == NSNull.null ? nil : original;
+        if (!view.backgroundColor || CGColorGetAlpha(view.backgroundColor.CGColor) == 0) view.backgroundColor = original == NSNull.null ? nil : original;
         objc_setAssociatedObject(view, &kDKContentBackgroundKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
@@ -135,9 +139,8 @@ static void DKFeedRefreshCards(UIView *root) {
     if (!root) return;
     UIVisualEffectView *shell = DKFeedShell(root);
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
-    while (queue.count) {
-        UIView *view = queue.firstObject;
-        [queue removeObjectAtIndex:0];
+    for (NSUInteger head = 0; head < queue.count; head++) {
+        UIView *view = queue[head];
         if (![view isKindOfClass:UITableView.class]) {
             [queue addObjectsFromArray:view.subviews];
             continue;
@@ -334,13 +337,15 @@ NSString *DKFeedMenuGlassStatus(void) {
 
 // 玻璃上的其它 effect 写入换回当前材质；接管中的外壳再被写回模糊时，记为新的原 effect，外壳保持无 effect。
 - (void)setEffect:(UIVisualEffect *)effect {
-    if (DKFeedGlassEnabled()) {
-        UIVisualEffect *locked = objc_getAssociatedObject(self, &kDKGlassEffectKey);
+    // 全应用热路径：先查关联标记，未接管视图不读偏好。
+    UIVisualEffect *locked = objc_getAssociatedObject(self, &kDKGlassEffectKey);
+    id shellOriginal = objc_getAssociatedObject(self, &kDKShellEffectKey);
+    if ((locked || shellOriginal) && DKFeedGlassEnabled()) {
         if (locked && effect != locked) {
             %orig(locked);
             return;
         }
-        if (effect && objc_getAssociatedObject(self, &kDKShellEffectKey)) {
+        if (effect && shellOriginal) {
             objc_setAssociatedObject(self, &kDKShellEffectKey, effect, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             %orig(nil);
             return;

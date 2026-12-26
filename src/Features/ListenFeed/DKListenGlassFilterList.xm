@@ -7,6 +7,7 @@
 
 static char kDKListenListTopInsetKey;
 static char kDKListenListAdjustmentKey;
+static char kDKListenListIndicatorKey;
 
 static NSHashTable<AWEListenFeedFilterListViewController *> *gDKListenFilterLists;
 
@@ -15,12 +16,17 @@ static void DKListenListExtend(UICollectionView *list) {
     NSNumber *applied = objc_getAssociatedObject(list, &kDKListenListTopInsetKey);
     if (!DKListenGlassOn()) {
         if (!applied) return;
+        CGPoint offset = list.contentOffset;
         UIEdgeInsets inset = list.contentInset;
         inset.top -= applied.doubleValue;
         list.contentInset = inset;
-        list.verticalScrollIndicatorInsets = UIEdgeInsetsZero;
+        NSValue *indicator = objc_getAssociatedObject(list, &kDKListenListIndicatorKey);
+        list.verticalScrollIndicatorInsets = indicator ? indicator.UIEdgeInsetsValue : UIEdgeInsetsZero;
         list.contentInsetAdjustmentBehavior = (UIScrollViewContentInsetAdjustmentBehavior)[objc_getAssociatedObject(list, &kDKListenListAdjustmentKey) integerValue];
+        list.contentOffset = CGPointMake(offset.x, offset.y + applied.doubleValue);
         objc_setAssociatedObject(list, &kDKListenListTopInsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(list, &kDKListenListAdjustmentKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(list, &kDKListenListIndicatorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
     CGRect frame = list.frame;
@@ -29,9 +35,25 @@ static void DKListenListExtend(UICollectionView *list) {
     frame.origin.y = 0.0;
     frame.size.height += top;
     list.frame = frame;
-    if (applied) return;
+    if (applied) {
+        // 原生顶部位置变化（旋转/安全区）时按差值同步 inset，保持首行原位。
+        CGFloat delta = top - applied.doubleValue;
+        if (fabs(delta) > 0.5) {
+            CGPoint offset = list.contentOffset;
+            UIEdgeInsets inset = list.contentInset;
+            inset.top += delta;
+            list.contentInset = inset;
+            UIEdgeInsets indicator = list.verticalScrollIndicatorInsets;
+            indicator.top = top;
+            list.verticalScrollIndicatorInsets = indicator;
+            list.contentOffset = CGPointMake(offset.x, offset.y - delta);
+            objc_setAssociatedObject(list, &kDKListenListTopInsetKey, @(top), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
 
     objc_setAssociatedObject(list, &kDKListenListAdjustmentKey, @(list.contentInsetAdjustmentBehavior), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(list, &kDKListenListIndicatorKey, [NSValue valueWithUIEdgeInsets:list.verticalScrollIndicatorInsets], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(list, &kDKListenListTopInsetKey, @(top), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     list.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     // UIScrollView 写 contentInset 时可能自己挪 contentOffset，这里按写之前的值定位，首行保持原位。

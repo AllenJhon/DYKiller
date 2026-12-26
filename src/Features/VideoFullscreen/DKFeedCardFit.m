@@ -90,7 +90,7 @@ static void DKCardRestoreConstraint(NSLayoutConstraint *constraint) {
 }
 
 BOOL DKFeedCardFitContainer(UIView *container, CGFloat inset, DKFeedCardType type) {
-    if (!container.superview || type >= DKFeedCardTypeCount) return NO;
+    if (!container.superview || type < 0 || type >= DKFeedCardTypeCount) return NO;
     BOOL reversed = NO;
     NSLayoutConstraint *bottom = DKCardBottomConstraint(container, &reversed);
     if (!bottom) {
@@ -141,7 +141,7 @@ static DKFeedCardBackdropView *DKCardBackdrop(UIView *host) {
 }
 
 void DKFeedCardSyncBackdrop(UIView *host, CGFloat inset, DKFeedCardType type) {
-    if (!host || type >= DKFeedCardTypeCount) return;
+    if (!host || type < 0 || type >= DKFeedCardTypeCount) return;
     DKFeedCardBackdropView *strip = DKCardBackdrop(host);
     if (inset <= 0.0) {
         [strip removeFromSuperview];
@@ -181,6 +181,8 @@ static UIImage *DKCardBottomImage(UIView *host, DKFeedCardBackdropView *strip, C
     if (depth <= 0.0 || CGRectGetWidth(bounds) <= 0.0) return nil;
     size_t width = (size_t)floor(CGRectGetWidth(bounds) * scale);
     size_t height = (size_t)ceil(depth * scale);
+    // 异常尺寸封顶，避免巨额位图分配。
+    if (width == 0 || height == 0 || width > 4096 || height > 2048) return nil;
     CGFloat top = end - height / scale;
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef context = CGBitmapContextCreate(NULL, width, height, 8, width * 4, space,
@@ -208,10 +210,14 @@ static UIImage *DKCardBottomImage(UIView *host, DKFeedCardBackdropView *strip, C
         }
         if (!opaque) continue;
         CGImageRef snapshot = CGBitmapContextCreateImage(context);
-        CGImageRef sample = CGImageCreateWithImageInRect(snapshot, CGRectMake(0, row - 1, width, 1));
-        image = [UIImage imageWithCGImage:sample scale:scale orientation:UIImageOrientationUp];
-        CGImageRelease(sample);
-        CGImageRelease(snapshot);
+        CGImageRef sample = snapshot
+            ? CGImageCreateWithImageInRect(snapshot, CGRectMake(0, row - 1, width, 1)) : NULL;
+        if (sample) {
+            image = [UIImage imageWithCGImage:sample scale:scale orientation:UIImageOrientationUp];
+            CGImageRelease(sample);
+        }
+        if (snapshot) CGImageRelease(snapshot);
+        if (!image) break;
         *bottom = top + row / scale;
         break;
     }
@@ -249,9 +255,10 @@ static void DKCardScheduleSample(UIView *host, NSTimeInterval delay, BOOL resamp
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         UIView *strongHost = weakHost;
         DKFeedCardBackdropView *strongStrip = weakStrip;
-        if (!strongStrip || !DKVideoFullscreenOn() || DKCardBackdrop(strongHost) != strongStrip) return;
+        // 先清 pending 再判退场条件，避免条带永久挂起、之后再也取不到样。
         if (resample) strongStrip.resamplePending = NO;
         else strongStrip.samplePending = NO;
+        if (!strongStrip || !DKVideoFullscreenOn() || DKCardBackdrop(strongHost) != strongStrip) return;
         DKCardSampleBackdrop(strongHost);
     });
 }

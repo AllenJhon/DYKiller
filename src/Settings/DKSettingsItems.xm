@@ -543,7 +543,15 @@ static AWESettingItemModel *DKMakeBoundedSlider(NSString *key, NSString *title, 
     DKSettingsWithValues(item, @[ [DKSettingsValue integerWithKey:key minimum:declared.minimum maximum:declared.maximum] ],
         ^NSString *(NSArray *values, __unused BOOL brief) {
             NSInteger value = values[0] == NSNull.null ? defaultValue : [values[0] integerValue];
-            return detailBlock(DKClampSliderValue(value, bounds()));
+            DKAdjustBounds range = bounds();
+            NSInteger clamped = DKClampSliderValue(value, range);
+            // 备份预览按原始存值比较：超出当前生效范围的存值要能看出与钳后值的区别，
+            // 否则扩展数值恢复到未开扩展的设备上会被误判「无变化」。
+            if (clamped != value) {
+                return [NSString stringWithFormat:@"%@（存值 %@，超出当前范围）",
+                        detailBlock(clamped), detailBlock(value)];
+            }
+            return detailBlock(value);
         });
     if (onChangeCopy) {
         DKSettingsOnChange(item, ^{ onChangeCopy(currentValue()); });

@@ -326,7 +326,8 @@ static AWEInnerPushCommonView *DKNotiCommonIn(UIView *view, NSUInteger depth) {
 static BOOL DKNotiClearSlot(UIView *slot) {
     UIColor *current = slot.backgroundColor;
     if (DKNotiColorOpaque(current)) {
-        if (!objc_getAssociatedObject(slot, &kSlotColorKey)) {
+        // 宿主换了不透明底色：更新恢复基线。
+        if (![objc_getAssociatedObject(slot, &kSlotColorKey) isEqual:current]) {
             objc_setAssociatedObject(slot, &kSlotColorKey, current, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         slot.backgroundColor = UIColor.clearColor;
@@ -363,14 +364,19 @@ static UIVisualEffectView *DKNotiAttachCard(AWEInnerNotificationContainerView *c
 }
 
 static void DKNotiDetachCard(AWEInnerNotificationContainerView *container) {
-    UIView *slot = DKNotiSlot(container);
+    // 标记槽位即使已被移出容器也要还原，不能只找当前槽位。
+    UIView *slot = objc_getAssociatedObject(container, &kSlotMarkedKey) ?: DKNotiSlot(container);
     if (!slot) return;
     DKGlassRestoreInkText(slot);
     UIView *glass = objc_getAssociatedObject(slot, &kSlotGlassKey);
     [gGlassCarriers removeObject:glass];
     [glass removeFromSuperview];
     UIColor *original = objc_getAssociatedObject(slot, &kSlotColorKey);
-    if (original) slot.backgroundColor = original;
+    if (original && (!slot.backgroundColor
+                     || [slot.backgroundColor isEqual:UIColor.clearColor]
+                     || [slot.backgroundColor isEqual:original])) {
+        slot.backgroundColor = original;
+    }
     DKNotiRestoreCorners(slot);
     DKNotiRestoreCorners(container);
     objc_setAssociatedObject(slot, &kSlotColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -442,7 +448,9 @@ static void DKNotiWriteActionTitle(UIButton *button, UIButtonConfiguration *conf
 }
 
 static void DKNotiRestoreAction(UIButton *button) {
-    if (!button || !objc_getAssociatedObject(button, &kActionForegroundKey)) return;
+    // 是否接管以玻璃标记为准；前景色可能为空，不能用它作恢复门槛。
+    if (!button || (!objc_getAssociatedObject(button, &kActionClearKey)
+                    && !objc_getAssociatedObject(button, &kActionForegroundKey))) return;
     UIButtonConfiguration *original = objc_getAssociatedObject(button, &kActionConfigKey);
     button.configuration = original;
     UIColor *color = objc_getAssociatedObject(button, &kActionColorKey);
@@ -497,7 +505,11 @@ static void DKNotiRestoreBadge(UIView *badge) {
     [gGlassCarriers removeObject:glass];
     [glass removeFromSuperview];
     UIColor *original = objc_getAssociatedObject(badge, &kBadgeColorKey);
-    if (original) badge.backgroundColor = original;
+    if (original && (!badge.backgroundColor
+                     || [badge.backgroundColor isEqual:UIColor.clearColor]
+                     || [badge.backgroundColor isEqual:original])) {
+        badge.backgroundColor = original;
+    }
     DKNotiRestoreCorners(badge);
     objc_setAssociatedObject(badge, &kBadgeColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(badge, &kBadgeGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -511,7 +523,7 @@ static void DKNotiApplyBadge(UIView *badge) API_AVAILABLE(ios(26.0)) {
 
     UIColor *current = badge.backgroundColor;
     if (DKNotiColorOpaque(current)) {
-        if (!objc_getAssociatedObject(badge, &kBadgeColorKey)) {
+        if (![objc_getAssociatedObject(badge, &kBadgeColorKey) isEqual:current]) {
             objc_setAssociatedObject(badge, &kBadgeColorKey, current, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         badge.backgroundColor = UIColor.clearColor;
@@ -767,8 +779,10 @@ static void DKNotiRefreshVisible(void) {
 // 副标题文案写入晚于布局，在写入点即时隐藏提示前缀并同步文字颜色。
 %hook UILabel
 
+// 全应用热路径：没有活跃横幅时直接放行，不读偏好、不做字符串修剪。
 - (void)setText:(NSString *)text {
     %orig;
+    if (gContainers.count == 0 && gCommonViews.count == 0) return;
     if (DKNotiEnabled() && DKNotiIsHintText(text) && DKNotiCommonOf(self)) {
         DKNotiHideHintLabel(self);
     }
@@ -777,6 +791,7 @@ static void DKNotiRefreshVisible(void) {
 
 - (void)setAttributedText:(NSAttributedString *)text {
     %orig;
+    if (gContainers.count == 0 && gCommonViews.count == 0) return;
     if (DKNotiEnabled() && DKNotiIsHintText(text.string) && DKNotiCommonOf(self)) {
         DKNotiHideHintLabel(self);
     }
@@ -789,9 +804,12 @@ static void DKNotiRefreshVisible(void) {
 }
 
 - (void)setHidden:(BOOL)hidden {
-    if (!hidden && DKNotiEnabled() && objc_getAssociatedObject(self, &kHintHiddenKey)) {
+    // 先查关联标记短路，未标记标签不读偏好。
+    if (!hidden && objc_getAssociatedObject(self, &kHintHiddenKey) && DKNotiEnabled()) {
         NSString *text = self.text.length ? self.text : self.attributedText.string;
         if (DKNotiIsHintText(text)) {
+            // 记录宿主最新请求，文案变化恢复时以它为准。
+            objc_setAssociatedObject(self, &kHintHiddenKey, @(hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             %orig(YES);
             return;
         }

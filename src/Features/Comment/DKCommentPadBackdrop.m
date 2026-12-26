@@ -21,9 +21,15 @@ static NSHashTable<UIViewController *> *gPadCommentControllers;
 // 也不调用会创建遮罩的 getter；偏移由当前运行时解析。
 static UIView *DKPadCommentCachedBackdrop(UIViewController *controller, UIView *root) {
     Class cls = object_getClass(controller);
-    Ivar ivar = class_getInstanceVariable(cls, "$__lazy_storage_$_backgroundMaskView");
-    if (!ivar) return nil;
-    ptrdiff_t offset = ivar_getOffset(ivar);
+    // 每轮 layout 都同步，按类缓存 ivar 偏移；类不同才重新解析。
+    static Class cachedClass;
+    static ptrdiff_t cachedOffset = -1;
+    if (cls != cachedClass) {
+        Ivar ivar = class_getInstanceVariable(cls, "$__lazy_storage_$_backgroundMaskView");
+        cachedClass = cls;
+        cachedOffset = ivar ? ivar_getOffset(ivar) : -1;
+    }
+    ptrdiff_t offset = cachedOffset;
     if (offset < 0 || (size_t)offset + sizeof(void *) > class_getInstanceSize(cls)) return nil;
 
     void *cached = NULL;
@@ -58,7 +64,9 @@ void DKCommentPadBackdropSync(UIViewController *controller) {
             target = nil;
         }
     }
-    objc_setAssociatedObject(controller, &kDKPadCommentBackdropKey, target, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (previous != target) {
+        objc_setAssociatedObject(controller, &kDKPadCommentBackdropKey, target, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     if (target) {
         if (!gPadCommentControllers) gPadCommentControllers = [NSHashTable weakObjectsHashTable];
         [gPadCommentControllers addObject:controller];

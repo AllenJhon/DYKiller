@@ -387,10 +387,15 @@ static BOOL DKChatTopCentered(void) {
 // 聊天页布局模块里的原生组件。
 static id DKChatPageComponent(UIViewController *host, NSString *moduleName, NSString *componentName) {
     id manager = DKChatInputObjectIvar(host, "_componentManager");
-    for (id module in ((AWEIMComponentManager *)manager).components) {
+    id modules = [manager respondsToSelector:@selector(components)] ? ((AWEIMComponentManager *)manager).components : nil;
+    if (![modules isKindOfClass:NSArray.class]) return nil;
+    for (id module in modules) {
         if (!DKChatInputIsKind(module, moduleName)) continue;
         id children = DKChatInputObjectIvar(module, "componentManager");
-        for (id child in ((AWEIMComponentManager *)children).components) {
+        id childComponents = [children respondsToSelector:@selector(components)]
+            ? ((AWEIMComponentManager *)children).components : nil;
+        if (![childComponents isKindOfClass:NSArray.class]) continue;
+        for (id child in childComponents) {
             if (DKChatInputIsKind(child, componentName)) return child;
         }
     }
@@ -460,6 +465,7 @@ void DKChatTopBarSync(UIView *view) {
         UIView *previousDot = layout.onlineDot;
         UIView *carrier = bar.contentView;
         [store beginWithClear:DKPrefBool(DKKeyChatInputGlassClear) style:DKChatInputStyle(input)];
+        @try {
         // 同步可能发生在标题视图的布局回调里，内层栈此时尚未排版；先排完导航内待定的布局再读几何。
         // 不放进 performWithoutAnimation：宿主在动画块里排版时，这些变化随宿主动画。
         DKChatTopLayoutPending(carrier);
@@ -486,7 +492,9 @@ void DKChatTopBarSync(UIView *view) {
                              radius:slot.radius interactive:YES tint:nil];
             }
         }];
-        [store end];
+        } @finally {
+            [store end];
+        }
         // 圆点被居中布局接管或交还时，头像缺口随之撤掉或挂回。
         DKChatTopAvatarNotchSync(previousDot);
         if (layout.onlineDot != previousDot) DKChatTopAvatarNotchSync(layout.onlineDot);
@@ -531,12 +539,15 @@ void DKChatTopBarNativeLayout(UIViewController *host, dispatch_block_t nativeLay
     }
     if (!bars.count) { nativeLayout(); return; }
     objc_setAssociatedObject(host, &kDKChatTopNativeLayoutKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [UIView performWithoutAnimation:^{
-        for (UIView *bar in bars) [(DKChatTopLayout *)objc_getAssociatedObject(bar, &kDKChatTopLayoutKey) reset];
-        for (UIView *view in DKChatTopExtraViews(host)) DKAdjustTransform(view, CGAffineTransformIdentity);
-    }];
-    nativeLayout();
-    objc_setAssociatedObject(host, &kDKChatTopNativeLayoutKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    @try {
+        [UIView performWithoutAnimation:^{
+            for (UIView *bar in bars) [(DKChatTopLayout *)objc_getAssociatedObject(bar, &kDKChatTopLayoutKey) reset];
+            for (UIView *view in DKChatTopExtraViews(host)) DKAdjustTransform(view, CGAffineTransformIdentity);
+        }];
+        nativeLayout();
+    } @finally {
+        objc_setAssociatedObject(host, &kDKChatTopNativeLayoutKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     for (UIView *bar in bars) DKChatTopBarSync(bar);
     for (dispatch_block_t sweep in sweepers) sweep();
 }
@@ -661,7 +672,8 @@ static void DKChatStreakTipsBegin(AWEIMStreakFlameView *flame) {
         AWEIMStreakFlameView *current = weakFlame;
         if (!current || objc_getAssociatedObject(current, &kDKChatStreakTipsKey) != tips) return;
         CFTimeInterval delay = DKChatStreakTipsEndTime(current) - CACurrentMediaTime();
-        if (delay <= 0.0) return;
+        // 无限重复动画的 duration 可能是极大值，delay 转 int64 纳秒会溢出。
+        if (!(delay > 0.0) || delay > 3600.0) return;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             AWEIMStreakFlameView *ending = weakFlame;
             if (!ending || objc_getAssociatedObject(ending, &kDKChatStreakTipsKey) != tips) return;
@@ -735,7 +747,10 @@ static void DKChatStreakTipsBegin(AWEIMStreakFlameView *flame) {
 }
 - (CGSize)intrinsicContentSize {
     DKChatStreakTips *tips = objc_getAssociatedObject(self, &kDKChatStreakTipsKey);
-    return tips.ended ? [self.class intrinsicContentSizeWithConfig:self.currentViewConfig] : %orig;
+    if (tips.ended && [self.class respondsToSelector:@selector(intrinsicContentSizeWithConfig:)]) {
+        return [self.class intrinsicContentSizeWithConfig:self.currentViewConfig];
+    }
+    return %orig;
 }
 %end
 %hook DKChatGroupEntryBar

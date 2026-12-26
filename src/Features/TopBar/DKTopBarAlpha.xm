@@ -7,8 +7,10 @@
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import "DKTabBarCollapse.h"
+#import <objc/runtime.h>
 
 static NSHashTable<UIView *> *gDKTopBars;
+static char kDKTopBarAlphaStateKey;
 
 CGFloat DKTopBarAlphaFactor(void) {
     return DKPrefFraction(DKKeyTopBarAlpha, 100);
@@ -17,8 +19,17 @@ CGFloat DKTopBarAlphaFactor(void) {
 static void DKTopBarAlphaApply(UIView *container) {
     if (!gDKTopBars) gDKTopBars = [NSHashTable weakObjectsHashTable];
     [gDKTopBars addObject:container];
-    // mask 外扩容器尺寸，覆盖越出容器的槽位内层与红点。
-    DKAdjustFade(container, DKTopBarAlphaFactor(), container.bounds.size);
+    // 透明度与尺寸都没变时跳过 mask 重挂（容器布局很频繁）。
+    CGFloat factor = DKTopBarAlphaFactor();
+    NSArray *state = objc_getAssociatedObject(container, &kDKTopBarAlphaStateKey);
+    if (!state || [state[0] doubleValue] != factor
+        || !CGSizeEqualToSize([state[1] CGSizeValue], container.bounds.size)) {
+        objc_setAssociatedObject(container, &kDKTopBarAlphaStateKey,
+                                 @[ @(factor), [NSValue valueWithCGSize:container.bounds.size] ],
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        // mask 外扩容器尺寸，覆盖越出容器的槽位内层与红点。
+        DKAdjustFade(container, factor, container.bounds.size);
+    }
     // 顶栏跟文案同一套显隐：隐藏期新出现/复用的顶栏在布局时也被压住，不闪现。
     DKTabBarCollapseApplyInfoVisibility(container);
 }

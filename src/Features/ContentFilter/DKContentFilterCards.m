@@ -29,13 +29,17 @@ static NSArray<NSDictionary *> *DKCardDefinitions(void) {
     return definitions;
 }
 
-NSString *DKFilterCardKindName(DKFilterCardKind kind) { return DKCardDefinitions()[kind][@"name"]; }
+static NSDictionary *DKCardDefinition(DKFilterCardKind kind) {
+    if (kind >= DKFilterCardKindCount) kind = DKFilterCardOther;
+    return DKCardDefinitions()[kind];
+}
+NSString *DKFilterCardKindName(DKFilterCardKind kind) { return DKCardDefinition(kind)[@"name"]; }
 NSString *DKFilterCardKindKey(DKFilterCardKind kind) {
-    NSString *key = DKCardDefinitions()[kind][@"key"];
+    NSString *key = DKCardDefinition(kind)[@"key"];
     return key.length ? key : nil;
 }
-NSString *DKFilterCardKindTitle(DKFilterCardKind kind) { return DKCardDefinitions()[kind][@"title"]; }
-NSString *DKFilterCardKindInfo(DKFilterCardKind kind) { return DKCardDefinitions()[kind][@"info"]; }
+NSString *DKFilterCardKindTitle(DKFilterCardKind kind) { return DKCardDefinition(kind)[@"title"]; }
+NSString *DKFilterCardKindInfo(DKFilterCardKind kind) { return DKCardDefinition(kind)[@"info"]; }
 
 DKFilterCardKind DKFilterCardKindForBusiness(id businessID) {
     if (![businessID isKindOfClass:NSString.class]) return DKFilterCardOther;
@@ -43,8 +47,8 @@ DKFilterCardKind DKFilterCardKindForBusiness(id businessID) {
         NSDictionary *definition = DKCardDefinitions()[kind];
         if ([definition[@"exact"] containsObject:businessID]) return (DKFilterCardKind)kind;
         for (NSString *family in definition[@"families"]) {
-            if (((kind == DKFilterCardHotspot || kind == DKFilterCardCreation) && [businessID hasPrefix:family]) ||
-                [businessID isEqualToString:family] || [businessID hasPrefix:[family stringByAppendingString:@"_"]])
+            // 词界匹配：精确等于 family 或 family_ 前缀；裸前缀（如 hotspotX/creationX）不误归类。
+            if ([businessID isEqualToString:family] || [businessID hasPrefix:[family stringByAppendingString:@"_"]])
                 return (DKFilterCardKind)kind;
         }
     }

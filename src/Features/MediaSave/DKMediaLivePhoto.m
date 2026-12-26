@@ -67,7 +67,10 @@ static void DKWritePairedMovie(NSURL *video, NSURL *output, NSString *identifier
         AVAssetWriterInput *input = [AVAssetWriterInput assetWriterInputWithMediaType:track.mediaType outputSettings:nil sourceFormatHint:hint];
         input.expectsMediaDataInRealTime = NO;
         if ([track.mediaType isEqualToString:AVMediaTypeVideo]) input.transform = track.preferredTransform;
-        if (![reader canAddOutput:outputTrack] || ![writer canAddInput:input]) continue;
+        if (![reader canAddOutput:outputTrack] || ![writer canAddInput:input]) {
+            done([NSString stringWithFormat:@"实况%@轨无法写入", [track.mediaType isEqualToString:AVMediaTypeVideo] ? @"视频" : @"音频"]);
+            return;
+        }
         [reader addOutput:outputTrack];
         [writer addInput:input];
         [pairs addObject:@[outputTrack, input]];
@@ -75,24 +78,31 @@ static void DKWritePairedMovie(NSURL *video, NSURL *output, NSString *identifier
     }
     if (!hasVideo) { done(@"实况视频没有视频轨"); return; }
     AVAssetWriterInputMetadataAdaptor *adaptor = DKStillImageAdaptor(writer);
+    if (!adaptor) { done(@"实况元数据轨无法写入"); return; }
 
     if (![writer startWriting] || ![reader startReading]) {
         done(writer.error.localizedDescription ?: reader.error.localizedDescription ?: @"实况视频写入失败");
         return;
     }
     [writer startSessionAtSourceTime:kCMTimeZero];
-    if (adaptor) {
+    {
         AVMutableMetadataItem *still = [AVMutableMetadataItem metadataItem];
         still.keySpace = AVMetadataKeySpaceQuickTimeMetadata;
         still.key = DKStillImageTimeKey;
         still.value = @(-1);
         still.dataType = (__bridge NSString *)kCMMetadataBaseDataType_SInt8;
         CMTimeRange range = CMTimeRangeMake(CMTimeMake(0, 1000), CMTimeMake(200, 3000));
-        [adaptor appendTimedMetadataGroup:[[AVTimedMetadataGroup alloc] initWithItems:@[still] timeRange:range]];
+        if (![adaptor appendTimedMetadataGroup:[[AVTimedMetadataGroup alloc] initWithItems:@[still] timeRange:range]]) {
+            [writer cancelWriting];
+            done(writer.error.localizedDescription ?: @"实况元数据写入失败");
+            return;
+        }
         [adaptor.assetWriterInput markAsFinished];
     }
 
     dispatch_group_t group = dispatch_group_create();
+    __block NSString *appendError = nil;
+    NSLock *appendLock = [NSLock new];
     for (NSArray *pair in pairs) {
         AVAssetReaderTrackOutput *source = pair[0];
         AVAssetWriterInput *input = pair[1];
@@ -103,6 +113,11 @@ static void DKWritePairedMovie(NSURL *video, NSURL *output, NSString *identifier
             while (!finished && input.readyForMoreMediaData) {
                 CMSampleBufferRef buffer = reader.status == AVAssetReaderStatusReading ? [source copyNextSampleBuffer] : NULL;
                 BOOL appended = buffer && [input appendSampleBuffer:buffer];
+                if (buffer && !appended) {
+                    [appendLock lock];
+                    if (!appendError) appendError = writer.error.localizedDescription ?: @"实况样本写入失败";
+                    [appendLock unlock];
+                }
                 if (buffer) CFRelease(buffer);
                 if (!appended) {
                     finished = YES;
@@ -113,9 +128,19 @@ static void DKWritePairedMovie(NSURL *video, NSURL *output, NSString *identifier
         }];
     }
     dispatch_group_notify(group, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        if (appendError) {
+            [writer cancelWriting];
+            done(appendError);
+            return;
+        }
         if (reader.status == AVAssetReaderStatusFailed) {
             [writer cancelWriting];
             done(reader.error.localizedDescription ?: @"实况视频读取失败");
+            return;
+        }
+        if (writer.status == AVAssetWriterStatusFailed) {
+            [writer cancelWriting];
+            done(writer.error.localizedDescription ?: @"实况视频写入失败");
             return;
         }
         [writer finishWritingWithCompletionHandler:^{

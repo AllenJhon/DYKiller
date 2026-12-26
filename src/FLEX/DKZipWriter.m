@@ -20,9 +20,15 @@ static void DKZipAppendUInt64(NSMutableData *data, uint64_t value) {
 }
 
 static NSString *DKZipRelativePath(NSString *path, NSString *rootDir) {
-    NSString *prefix = [rootDir stringByAppendingString:@"/"];
-    if ([path hasPrefix:prefix]) return [path substringFromIndex:prefix.length];
-    return path.lastPathComponent ?: @"file";
+    if (rootDir.length) {
+        NSString *root = [rootDir hasSuffix:@"/"] ? [rootDir substringToIndex:rootDir.length - 1] : rootDir;
+        NSString *prefix = [root stringByAppendingString:@"/"];
+        if ([path hasPrefix:prefix]) {
+            NSString *relative = [path substringFromIndex:prefix.length];
+            if (relative.length) return relative;
+        }
+    }
+    return path.lastPathComponent.length ? path.lastPathComponent : @"file";
 }
 
 static NSError *DKZipError(NSInteger code, NSString *message) {
@@ -72,7 +78,9 @@ static NSData *DKZipCentralHeader(NSData *nameData, uint32_t crc, uint32_t size,
 
 static NSData *DKZipEndRecords(uint64_t entryCount, uint64_t centralSize, uint64_t centralOffset) {
     NSMutableData *end = [NSMutableData data];
-    BOOL needsZip64 = entryCount >= UINT16_MAX;
+    // ZIP64 不只看条目数：中央目录偏移/大小触到 UINT32_MAX 哨兵值时，
+    // 传统 EOCD 的 32 位字段同样装不下，必须写 ZIP64 记录并把传统字段饱和。
+    BOOL needsZip64 = entryCount >= UINT16_MAX || centralSize >= UINT32_MAX || centralOffset >= UINT32_MAX;
     if (needsZip64) {
         uint64_t zip64EndOffset = centralOffset + centralSize;
         DKZipAppendUInt32(end, 0x06064b50);
@@ -98,8 +106,8 @@ static NSData *DKZipEndRecords(uint64_t entryCount, uint64_t centralSize, uint64
     DKZipAppendUInt16(end, 0);
     DKZipAppendUInt16(end, legacyEntryCount);
     DKZipAppendUInt16(end, legacyEntryCount);
-    DKZipAppendUInt32(end, (uint32_t)centralSize);
-    DKZipAppendUInt32(end, (uint32_t)centralOffset);
+    DKZipAppendUInt32(end, centralSize >= UINT32_MAX ? UINT32_MAX : (uint32_t)centralSize);
+    DKZipAppendUInt32(end, centralOffset >= UINT32_MAX ? UINT32_MAX : (uint32_t)centralOffset);
     DKZipAppendUInt16(end, 0);
     return end;
 }
@@ -111,6 +119,10 @@ static NSData *DKZipEndRecords(uint64_t entryCount, uint64_t centralSize, uint64
                   files:(NSArray<NSString *> *)files
                progress:(DKZipProgressBlock)progress
                   error:(NSError **)error {
+    if (!zipPath.length || !files) {
+        if (error) *error = DKZipError(-10, @"ZIP destination or file list missing");
+        return NO;
+    }
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *parent = zipPath.stringByDeletingLastPathComponent;
     if (parent.length) {
@@ -159,12 +171,17 @@ static NSData *DKZipEndRecords(uint64_t entryCount, uint64_t centralSize, uint64
                 }
 
                 NSString *relative = DKZipRelativePath(file, rootDir);
-                if ([seenPaths containsObject:relative]) {   // 同一相对路径只写最终文件内容一次
+                if ([seenPaths containsObject:relative]) {   // 同一相对路径只写一次（先到者）
                     done++;
+                    if (progress) progress((CGFloat)done / (CGFloat)MAX(total, 1));
                     break;
                 }
                 [seenPaths addObject:relative];
-                NSData *content = [NSData dataWithContentsOfFile:file];
+                // 映射读入：大截图/WAV 不再整份拷进内存，CRC 与写入按页触碰。
+                NSData *content = [NSData dataWithContentsOfFile:file
+                                                         options:NSDataReadingMappedIfSafe
+                                                           error:nil]
+                    ?: [NSData dataWithContentsOfFile:file]; // 空文件映射可能失败，退回普通读
                 NSData *nameData = [relative dataUsingEncoding:NSUTF8StringEncoding];
                 if (!content || !nameData.length || nameData.length > UINT16_MAX || content.length > UINT32_MAX) {
                     entryError = DKZipError(-4, [NSString stringWithFormat:@"ZIP entry unsupported: %@", relative]);
@@ -172,7 +189,17 @@ static NSData *DKZipEndRecords(uint64_t entryCount, uint64_t centralSize, uint64
                 }
 
                 uint32_t size = (uint32_t)content.length;
-                uint32_t crc = (uint32_t)crc32(0, content.bytes, (uInt)content.length);
+                // crc32 的长度是 32 位 uInt，分块喂避免接近 4GB 时截断。
+                uLong crcValue = crc32(0, Z_NULL, 0);
+                const Bytef *bytes = content.bytes;
+                NSUInteger remaining = content.length;
+                while (remaining > 0) {
+                    uInt chunk = (uInt)MIN(remaining, (NSUInteger)1 << 30);
+                    crcValue = crc32(crcValue, bytes, chunk);
+                    bytes += chunk;
+                    remaining -= chunk;
+                }
+                uint32_t crc = (uint32_t)crcValue;
                 NSData *local = DKZipLocalHeader(nameData, crc, size);
                 if (local.length + content.length > UINT32_MAX - offset) {
                     entryError = DKZipError(-8, @"ZIP32 data offset overflow");

@@ -37,7 +37,8 @@ static NSArray<AWESettingItemModel *> *DKCatalogExtraMasterItems(DKPlaybackCatal
 // 落盘值依次为：统一档位、目录值（DKCatalogValues）、底部栏目背景透明。
 static NSString *DKCatalogDescription(DKPlaybackCatalogKind kind, NSArray *values, BOOL brief) {
     NSArray<NSString *> *options = DKCatalogModeOptions();
-    NSInteger master = [values[0] isKindOfClass:NSNumber.class] ? [values[0] integerValue] : 0;
+    id masterValue = values.count ? values[0] : nil;
+    NSInteger master = [masterValue isKindOfClass:NSNumber.class] ? [masterValue integerValue] : 0;
     NSString *head = [NSString stringWithFormat:@"全部%@", options[MIN(2, MAX(0, master))]];
     DKCatalog *catalog = DKPlaybackCatalogOf(kind);
     NSUInteger adjusted = 0;

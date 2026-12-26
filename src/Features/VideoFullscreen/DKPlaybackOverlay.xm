@@ -16,8 +16,14 @@ BOOL DKPlaybackOverlayActive(void) {
     return DKVideoFullscreenOn() || DKGlassTabBarActive();
 }
 
+static Class DKPurePageClass(void) {
+    static Class cls;
+    if (!cls) cls = NSClassFromString(@"AFDPureModePageContainerViewController");
+    return cls;
+}
+
 static AFDPureModePageContainerViewController *DKPurePageForView(UIView *view) {
-    Class pure = NSClassFromString(@"AFDPureModePageContainerViewController");
+    Class pure = DKPurePageClass();
     for (UIResponder *owner = view.nextResponder; owner; owner = owner.nextResponder) {
         if ([owner isKindOfClass:pure]) return (AFDPureModePageContainerViewController *)owner;
     }
@@ -35,7 +41,8 @@ static void DKPureSyncPage(AFDPureModePageContainerViewController *page) {
     BOOL active = DKPlaybackOverlayActive();
     objc_setAssociatedObject(page, &kDKPureInsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     DKAdjustClearBackground(root, active);
-    Class listClass = NSClassFromString(@"AFDPureModePageListViewController");
+    static Class listClass;
+    if (!listClass) listClass = NSClassFromString(@"AFDPureModePageListViewController");
     for (UIViewController *child in page.childViewControllers) {
         if (![child isKindOfClass:listClass]) continue;
         UIView *list = child.viewIfLoaded;
@@ -89,11 +96,12 @@ static void DKSpeedSyncBackdrop(AFDFastSpeedView *view) {
     [gDKSpeedViews addObject:view];
     BOOL active = DKPlaybackOverlayActive();
     // 三个具名槽位只含原生背景，文字、箭头与手势视图保留。
-    for (UIView *background in @[ view.bottomBlackView ?: NSNull.null,
-                                  view.bottomBackGroundView ?: NSNull.null,
-                                  view.foldableBottomTextBackgroundView ?: NSNull.null ]) {
-        if (![background isKindOfClass:UIView.class]) continue;
-        DKAdjustClearBackground(background, active);
+    UIView *backgrounds[3] = { view.bottomBlackView, view.bottomBackGroundView,
+                               view.foldableBottomTextBackgroundView };
+    for (NSUInteger i = 0; i < 3; i++) {
+        if ([backgrounds[i] isKindOfClass:UIView.class]) {
+            DKAdjustClearBackground(backgrounds[i], active);
+        }
     }
 }
 

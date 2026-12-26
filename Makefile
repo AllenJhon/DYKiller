@@ -5,7 +5,7 @@
 TARGET = iphone:clang:latest:14.0
 ARCHS = arm64 arm64e
 
-INSTALL_TARGET_PROCESSES = Aweme
+INSTALL_TARGET_PROCESSES = Aweme AwemeLite
 
 DK_VERSION := $(shell awk -F': *' '$$1 == "Version" { print $$2; exit }' control)
 DYKILLER_PACKAGE_SCHEME ?= $(if $(THEOS_PACKAGE_SCHEME),$(THEOS_PACKAGE_SCHEME),rootful)
@@ -30,9 +30,17 @@ endif
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = DYKiller
-DYKiller_FILES = $(shell find src -type f \( -name '*.m' -o -name '*.mm' -o -name '*.x' -o -name '*.xm' -o -name '*.c' -o -name '*.cc' -o -name '*.cpp' \) | sort)
+# FINALPACKAGE（正式包）默认排除 Debug/FLEX 调试代码，减小包体与风控面；
+# 需要调试工具时显式 DK_INCLUDE_DEBUG=1 构建。设置页调试开关在正式包中为无操作。
+DK_SRC_FIND = find src -type f \( -name '*.m' -o -name '*.mm' -o -name '*.x' -o -name '*.xm' -o -name '*.c' -o -name '*.cc' -o -name '*.cpp' \)
+ifeq ($(FINALPACKAGE),1)
+ifneq ($(DK_INCLUDE_DEBUG),1)
+DK_SRC_FIND += ! -path 'src/Debug/*' ! -path 'src/FLEX/*'
+endif
+endif
+DYKiller_FILES = $(shell $(DK_SRC_FIND) | sort)
 DYKiller_INCLUDE_DIRS = $(shell find src -type d | sort)
-DYKiller_CFLAGS = -fobjc-arc -w -fmodules-cache-path=$(CURDIR)/debug/details/cache/module-cache $(addprefix -I,$(DYKiller_INCLUDE_DIRS)) -DDK_VERSION=@\"$(DK_VERSION)\"
+DYKiller_CFLAGS = -fobjc-arc -Wall -Werror=implicit-function-declaration -Wno-unused-parameter -Wno-deprecated-declarations -fmodules-cache-path=$(CURDIR)/debug/details/cache/module-cache $(addprefix -I,$(DYKiller_INCLUDE_DIRS)) -DDK_VERSION=@\"$(DK_VERSION)\"
 DYKiller_FRAMEWORKS = UIKit Foundation QuartzCore CoreGraphics Photos PhotosUI ImageIO UniformTypeIdentifiers AudioToolbox AVFAudio AVFoundation CoreMedia MediaToolbox Accelerate
 DYKiller_LDFLAGS += -lz
 DYKiller_LOGOS_DEFAULT_GENERATOR = internal

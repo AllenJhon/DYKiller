@@ -74,9 +74,10 @@ NSString *DKFriendCleanSendMessageStatus(void) {
 }
 
 - (void)showSendMessageViewWithAnimation:(BOOL)animated {
+    // 移除档也先登记，之后切回显示/隐藏时刷新才能找到这个控制器。
+    DKSendMessageTrack(self);
     if (DKSendMessageMode() == DKDisplayModeRemove) return;
     %orig;
-    DKSendMessageTrack(self);
     DKSendMessageApply(self);
 }
 

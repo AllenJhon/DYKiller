@@ -12,8 +12,11 @@ typedef void (^DKMediaFetchCompletion)(NSURL *file, DKMediaCandidate *candidate,
 - (instancetype)initWithDirectory:(NSURL *)directory;
 // 当前下载任务的进度，0–1。
 @property (atomic, readonly) double fraction;
+// maxBytes 为单文件字节上限（<=0 时用默认上限）；仅接受 https 地址与 https 重定向。
+// 已有 fetch 进行中时重叠调用立即以错误完成，不覆盖进行中的任务。
 - (void)fetch:(NSArray<DKMediaCandidate *> *)candidates
        accept:(NSString *)accept
+     maxBytes:(long long)maxBytes
      validate:(DKMediaValidator)validate
    completion:(DKMediaFetchCompletion)completion;
 - (void)cancel;

@@ -40,8 +40,12 @@ NSString *DKProgressAlwaysVisibleStatus(void) {
     for (AWEDProgressStateChangeContainer *state in states) {
         long long current = [state respondsToSelector:@selector(currentState)] ? [state currentState] : -1;
         gDKProgressNativeQuery = YES;
-        BOOL native = [state shouldTransparentProgressSliderOnStableState];
-        gDKProgressNativeQuery = NO;
+        BOOL native = NO;
+        @try {
+            native = [state shouldTransparentProgressSliderOnStableState];
+        } @finally {
+            gDKProgressNativeQuery = NO;
+        }
         BOOL effective = [state shouldTransparentProgressSliderOnStableState];
         UIView *slider = [state respondsToSelector:@selector(progressSlider)] ? (UIView *)[state progressSlider] : nil;
         [out appendFormat:@"  状态=%lld 原判定=%@ 生效判定=%@", current,

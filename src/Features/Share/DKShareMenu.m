@@ -44,7 +44,8 @@ NSArray<NSDictionary *> *DKShareMenuCatalog(void) {
     if (![stored isKindOfClass:NSArray.class]) return @[];
     NSMutableArray *catalog = [NSMutableArray array];
     for (id entry in stored) {
-        if ([entry isKindOfClass:NSDictionary.class] && DKShareMenuValidID(entry[@"id"])) {
+        if ([entry isKindOfClass:NSDictionary.class] && DKShareMenuValidID(entry[@"id"])
+            && [entry[@"title"] isKindOfClass:NSString.class]) {
             [catalog addObject:entry];
         }
     }
@@ -59,15 +60,23 @@ static void DKShareMenuRecord(NSArray<NSDictionary *> *entries) {
     if (!entries.count) return;
     NSArray *old = DKShareMenuCatalog();
     NSMutableArray *catalog = [old mutableCopy];
-    NSMutableSet *known = [NSMutableSet set];
-    for (NSDictionary *entry in old) [known addObject:entry[@"id"]];
+    NSMutableDictionary *indexByID = [NSMutableDictionary dictionary];
+    for (NSUInteger i = 0; i < catalog.count; i++) indexByID[catalog[i][@"id"]] = @(i);
+    BOOL changed = NO;
     for (NSDictionary *entry in entries) {
         NSString *itemID = entry[@"id"];
-        if ([known containsObject:itemID]) continue;
-        [known addObject:itemID];
-        [catalog addObject:entry];
+        NSNumber *index = indexByID[itemID];
+        if (!index) {
+            if (catalog.count >= 200) continue; // 目录封顶，避免异常标识无限累积
+            indexByID[itemID] = @(catalog.count);
+            [catalog addObject:entry];
+            changed = YES;
+        } else if (![catalog[index.unsignedIntegerValue][@"title"] isEqual:entry[@"title"]]) {
+            catalog[index.unsignedIntegerValue] = entry; // 原生改名后同步文案
+            changed = YES;
+        }
     }
-    if (catalog.count != old.count) {
+    if (changed) {
         [NSUserDefaults.standardUserDefaults setObject:catalog forKey:DKKeyShareMenuCatalog];
     }
 }
@@ -94,7 +103,9 @@ NSArray *DKShareMenuFilter(NSArray *lines) {
                 if (![title isKindOfClass:NSString.class] || ![title length]) title = itemID;
                 NSString *localized = [localizations respondsToSelector:@selector(translatedStringForString:)]
                     ? [localizations translatedStringForString:title] : nil;
-                [entries addObject:@{ @"id": itemID, @"title": localized.length ? localized : title }];
+                NSString *shown = localized.length ? localized : title;
+                if (shown.length > 128) shown = [shown substringToIndex:128];
+                [entries addObject:@{ @"id": itemID, @"title": shown }];
             }
             if (itemID && DKPrefBool(DKShareMenuHideKey(itemID))) removed++;
             else [kept addObject:model];

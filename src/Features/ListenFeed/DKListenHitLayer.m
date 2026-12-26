@@ -78,7 +78,8 @@ static BOOL DKListenHitChainUsable(UIView *view, UIView *stop, BOOL needsInterac
                 nearest = target;
             }
         }
-        return nearest;
+        // 本区域没有可用目标时继续试后面的区域，不直接吞掉命中。
+        if (nearest) return nearest;
     }
     return nil;
 }

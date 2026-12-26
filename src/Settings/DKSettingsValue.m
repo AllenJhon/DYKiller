@@ -8,6 +8,9 @@
 
 static const NSUInteger kDKMaxSetCount = 512;
 static const NSUInteger kDKMaxIDLength = 128;
+// 动图上限与正常导入路径一致（倍速悬浮图标导入限 150 帧）；总像素上限防逐帧全尺寸解码爆内存。
+static const size_t kDKMaxImageFrames = 150;
+static const unsigned long long kDKMaxImageTotalPixels = 40ULL * 1024 * 1024;
 
 @implementation NSUserDefaults (DKSettingsStore)
 
@@ -284,6 +287,43 @@ NSUInteger DKSettingsTextWidth(NSString *text) {
     return values;
 }
 
+// 把动图逐帧缩小重编码为 GIF，保留每帧间隔与无限循环；任一帧失败返回 nil。
+- (NSData *)reencodeGIF:(CGImageSourceRef)source frames:(size_t)count maxPixelSize:(NSUInteger)maxPixelSize {
+    NSMutableData *output = [NSMutableData data];
+    CGImageDestinationRef destination = CGImageDestinationCreateWithData(
+        (__bridge CFMutableDataRef)output, CFSTR("com.compuserve.gif"), count, NULL);
+    if (!destination) return nil;
+    NSDictionary *loop = @{ (__bridge NSString *)kCGImagePropertyGIFDictionary:
+                            @{ (__bridge NSString *)kCGImagePropertyGIFLoopCount: @0 } };
+    CGImageDestinationSetProperties(destination, (__bridge CFDictionaryRef)loop);
+    NSDictionary *thumbnailOptions = @{
+        (__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+        (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize: @(maxPixelSize),
+        (__bridge NSString *)kCGImageSourceShouldCache: @NO,
+    };
+    BOOL ok = YES;
+    for (size_t index = 0; index < count && ok; index++) {
+        CGImageRef frame = CGImageSourceCreateThumbnailAtIndex(source, index, (__bridge CFDictionaryRef)thumbnailOptions);
+        if (!frame) {
+            ok = NO;
+            break;
+        }
+        NSDictionary *properties = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, index, NULL));
+        NSDictionary *gif = properties[(__bridge NSString *)kCGImagePropertyGIFDictionary];
+        NSNumber *delay = gif[(__bridge NSString *)kCGImagePropertyGIFUnclampedDelayTime];
+        if (delay.doubleValue <= 0) delay = gif[(__bridge NSString *)kCGImagePropertyGIFDelayTime];
+        NSDictionary *frameProperties = delay.doubleValue > 0
+            ? @{ (__bridge NSString *)kCGImagePropertyGIFDictionary:
+                 @{ (__bridge NSString *)kCGImagePropertyGIFDelayTime: delay } }
+            : nil;
+        CGImageDestinationAddImage(destination, frame, (__bridge CFDictionaryRef)frameProperties);
+        CGImageRelease(frame);
+    }
+    if (ok) ok = CGImageDestinationFinalize(destination);
+    CFRelease(destination);
+    return ok ? output : nil;
+}
+
 - (NSData *)normalizeImage:(id)raw reason:(NSString **)reason {
     if (![raw isKindOfClass:NSData.class]) {
         DKSetReason(reason, @"类型不符");
@@ -319,22 +359,51 @@ NSUInteger DKSettingsTextWidth(NSString *text) {
         failure = @"图片格式不受支持";
     } else if (count == 0 || (!animatable && count != 1)) {
         failure = @"不是有效的图片";
+    } else if (count > kDKMaxImageFrames) {
+        failure = @"图片帧数过多";
     } else {
-        // 先读文件头里的尺寸，合规后再完整解码，避免为超大图片分配像素内存。
-        NSDictionary *properties = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
-        NSInteger width = [properties[(__bridge NSString *)kCGImagePropertyPixelWidth] integerValue];
-        NSInteger height = [properties[(__bridge NSString *)kCGImagePropertyPixelHeight] integerValue];
-        if (width <= 0 || height <= 0 || (self.square && width != height)
-            || (NSUInteger)MIN(width, height) < self.minSide || (NSUInteger)MAX(width, height) > self.maxSide) {
-            failure = @"图片尺寸不符";
-        } else {
+        // 逐帧读文件头尺寸：只查首帧会让后续超大帧绕过限制，消费方逐帧全尺寸解码时爆内存。
+        unsigned long long totalPixels = 0;
+        NSInteger maxDimension = 0;
+        for (size_t index = 0; index < count && !failure; index++) {
+            NSDictionary *properties = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, index, NULL));
+            NSInteger width = [properties[(__bridge NSString *)kCGImagePropertyPixelWidth] integerValue];
+            NSInteger height = [properties[(__bridge NSString *)kCGImagePropertyPixelHeight] integerValue];
+            if (width <= 0 || height <= 0 || (self.square && width != height)) {
+                failure = @"图片尺寸不符";
+            } else if (CGImageSourceGetStatusAtIndex(source, index) != kCGImageStatusComplete) {
+                failure = @"图片已损坏";
+            } else {
+                totalPixels += (unsigned long long)width * (unsigned long long)height;
+                maxDimension = MAX(maxDimension, MAX(width, height));
+                if (index == 0 && (NSUInteger)MIN(width, height) < self.minSide) failure = @"图片尺寸不符";
+            }
+        }
+        BOOL oversized = maxDimension > (NSInteger)self.maxSide || totalPixels > kDKMaxImageTotalPixels;
+        if (!failure && oversized && count == 1) failure = @"图片尺寸不符";
+        if (!failure && !oversized) {
             NSDictionary *options = @{ (__bridge NSString *)kCGImageSourceShouldCache: @NO };
             CGImageRef image = CGImageSourceCreateImageAtIndex(source, 0, (__bridge CFDictionaryRef)options);
             CFDataRef pixels = image ? CGDataProviderCopyData(CGImageGetDataProvider(image)) : NULL;
-            BOOL complete = CGImageSourceGetStatusAtIndex(source, 0) == kCGImageStatusComplete;
-            if (!pixels || CFDataGetLength(pixels) == 0 || !complete) failure = @"图片已损坏";
+            if (!pixels || CFDataGetLength(pixels) == 0) failure = @"图片已损坏";
             if (pixels) CFRelease(pixels);
             if (image) CGImageRelease(image);
+        }
+        if (!failure && oversized) {
+            // 动图超限不直接拒绝：按正常导入路径等比缩小重编码（保留帧间隔），
+            // 备份恢复不能把未经限制的原始 GIF 直接落盘。
+            double scale = MIN(1.0, (double)self.maxSide / (double)maxDimension);
+            if (totalPixels > kDKMaxImageTotalPixels) {
+                scale = MIN(scale, sqrt((double)kDKMaxImageTotalPixels / (double)totalPixels));
+            }
+            NSUInteger target = (NSUInteger)floor((double)maxDimension * scale);
+            NSData *reencoded = target >= self.minSide ? [self reencodeGIF:source frames:count maxPixelSize:target] : nil;
+            CFRelease(source);
+            if (!reencoded || reencoded.length == 0 || reencoded.length > self.maxBytes) {
+                DKSetReason(reason, @"图片尺寸不符");
+                return nil;
+            }
+            return reencoded;
         }
     }
     CFRelease(source);
@@ -359,7 +428,7 @@ NSUInteger DKSettingsTextWidth(NSString *text) {
             for (NSString *key in [store dk_keysWithPrefix:self.key]) {
                 NSString *identifier = [key substringFromIndex:self.key.length];
                 NSNumber *on = [self normalizeBool:[store objectForKey:key] reason:NULL];
-                if (identifier.length && on.boolValue) [ids addObject:identifier];
+                if (DKValidID(identifier) && on.boolValue) [ids addObject:identifier];
             }
             return [ids sortedArrayUsingSelector:@selector(compare:)];
         }
@@ -402,7 +471,12 @@ NSUInteger DKSettingsTextWidth(NSString *text) {
         case DKSettingsValueKindIDSet: {
             NSSet<NSString *> *selected = [NSSet setWithArray:value];
             for (NSString *key in [store dk_keysWithPrefix:self.key]) {
-                if (![selected containsObject:[key substringFromIndex:self.key.length]]) [store removeObjectForKey:key];
+                NSString *identifier = [key substringFromIndex:self.key.length];
+                if ([selected containsObject:identifier]) continue;
+                // 只删合法 ID 且值为布尔开的键（当前值里出现过的）；关的、值不合法的、
+                // ID 不合法的键可能是未来版本的配置，保留不动。
+                NSNumber *on = [self normalizeBool:[store objectForKey:key] reason:NULL];
+                if (DKValidID(identifier) && on.boolValue) [store removeObjectForKey:key];
             }
             for (NSString *identifier in selected) {
                 NSString *key = [self.key stringByAppendingString:identifier];
@@ -413,7 +487,12 @@ NSUInteger DKSettingsTextWidth(NSString *text) {
         case DKSettingsValueKindIntegerMap: {
             NSDictionary *values = value;
             for (NSString *key in [store dk_keysWithPrefix:self.key]) {
-                if (!values[[key substringFromIndex:self.key.length]]) [store removeObjectForKey:key];
+                NSString *identifier = [key substringFromIndex:self.key.length];
+                if (values[identifier]) continue;
+                if (DKValidID(identifier)
+                    && [self normalizeInteger:[store objectForKey:key] reason:NULL]) {
+                    [store removeObjectForKey:key];
+                }
             }
             for (NSString *identifier in values) {
                 NSString *key = [self.key stringByAppendingString:identifier];
@@ -424,7 +503,12 @@ NSUInteger DKSettingsTextWidth(NSString *text) {
         case DKSettingsValueKindStringMap: {
             NSDictionary *values = value;
             for (NSString *key in [store dk_keysWithPrefix:self.key]) {
-                if (!values[[key substringFromIndex:self.key.length]]) [store removeObjectForKey:key];
+                NSString *identifier = [key substringFromIndex:self.key.length];
+                if (values[identifier]) continue;
+                id text = [self normalizeString:[store objectForKey:key] reason:NULL];
+                if (DKValidID(identifier) && [text isKindOfClass:NSString.class]) {
+                    [store removeObjectForKey:key];
+                }
             }
             for (NSString *identifier in values) {
                 NSString *key = [self.key stringByAppendingString:identifier];

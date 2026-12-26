@@ -40,8 +40,14 @@ static BOOL DKChatEmojiCenterWanted(UIView *view) {
 static BOOL DKChatEmojiAlign(id owner, UIView *view, BOOL center) {
     [gDKChatEmojiAligners setObject:owner forKey:view];
     BOOL applied = center || DKChatEmojiCenterWanted(view);
-    objc_setAssociatedObject(owner, &kDKChatEmojiNativeCenterKey, @(center), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(owner, &kDKChatEmojiAppliedCenterKey, @(applied), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSNumber *storedNative = objc_getAssociatedObject(owner, &kDKChatEmojiNativeCenterKey);
+    if (!storedNative || storedNative.boolValue != center) {
+        objc_setAssociatedObject(owner, &kDKChatEmojiNativeCenterKey, @(center), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    NSNumber *storedApplied = objc_getAssociatedObject(owner, &kDKChatEmojiAppliedCenterKey);
+    if (!storedApplied || storedApplied.boolValue != applied) {
+        objc_setAssociatedObject(owner, &kDKChatEmojiAppliedCenterKey, @(applied), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     return applied;
 }
 
@@ -53,8 +59,14 @@ static void DKChatEmojiAlignmentSync(UIView *box, NSArray<UIView *> *entries) {
         BOOL center = [objc_getAssociatedObject(owner, &kDKChatEmojiNativeCenterKey) boolValue];
         BOOL applied = [objc_getAssociatedObject(owner, &kDKChatEmojiAppliedCenterKey) boolValue];
         if (applied == (center || DKChatEmojiCenterWanted(view))) continue;
-        if (view == box) [(AWEIMEmoticonPanelBoxComponent *)owner verticalAlignmentCenter:center boxView:box];
-        else [(AWEIMEmoticonFixedTab *)owner verticalAlignmentCenter:center];
+        // aligners 以 view 为键，同一 view 被两类 owner 先后登记时按选择子校验，防错发崩溃。
+        if (view == box) {
+            if ([owner respondsToSelector:@selector(verticalAlignmentCenter:boxView:)]) {
+                [(AWEIMEmoticonPanelBoxComponent *)owner verticalAlignmentCenter:center boxView:box];
+            }
+        } else if ([owner respondsToSelector:@selector(verticalAlignmentCenter:)]) {
+            [(AWEIMEmoticonFixedTab *)owner verticalAlignmentCenter:center];
+        }
     }
     UIView *separator = DKChatInputObjectIvar(box, "_separator");
     if (separator) DKAdjustAlpha(separator, DKChatEmojiCenterWanted(box) ? 0.0 : 1.0);

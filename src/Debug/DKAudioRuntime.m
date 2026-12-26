@@ -30,8 +30,15 @@ static NSString *DKRuntimePointer(const void *pointer) {
 }
 
 static BOOL DKRuntimeContainsToken(NSString *value) {
+    if (value.length == 0) return NO;
+    // 类名在整棵树里大量重复，缓存判定结果，免得每个 view 都 lowercase + 扫 21 个 token。
+    // 只在主线程的快照采集里调用，无需加锁；条目封顶防无界增长。
+    static NSMutableDictionary<NSString *, NSNumber *> *cache;
+    static dispatch_once_t cacheOnce;
+    dispatch_once(&cacheOnce, ^{ cache = [NSMutableDictionary dictionary]; });
+    NSNumber *cached = cache[value];
+    if (cached) return cached.boolValue;
     NSString *lower = value.lowercaseString;
-    if (lower.length == 0) return NO;
     static NSArray<NSString *> *tokens;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -40,8 +47,10 @@ static BOOL DKRuntimeContainsToken(NSString *value) {
                     @"stream", @"video", @"photo", @"note", @"rich", @"awemeplay",
                     @"ttav", @"wrapper", @"decoder" ];
     });
-    for (NSString *token in tokens) if ([lower containsString:token]) return YES;
-    return NO;
+    BOOL matched = NO;
+    for (NSString *token in tokens) if ([lower containsString:token]) { matched = YES; break; }
+    if (cache.count < 4096) cache[value] = @(matched);
+    return matched;
 }
 
 static UIViewController *DKRuntimeViewControllerForView(UIView *view) {
@@ -137,7 +146,9 @@ static BOOL DKRuntimeViewIsActuallyVisible(UIView *view) {
     UIWindow *window = view.window;
     if (!window || window.hidden || window.alpha <= 0.01 || view.hidden || view.alpha <= 0.01) return NO;
     if (@available(iOS 13.0, *)) {
-        UISceneActivationState state = window.windowScene.activationState;
+        UIWindowScene *scene = window.windowScene;
+        if (!scene) return NO; // nil 的 activationState 读出 0 = ForegroundActive，会误判可见
+        UISceneActivationState state = scene.activationState;
         if (state != UISceneActivationStateForegroundActive &&
             state != UISceneActivationStateForegroundInactive) return NO;
     }
@@ -180,21 +191,26 @@ static NSDictionary *DKRuntimeCandidateForView(UIView *view) {
     };
 }
 
+static const NSUInteger kDKRuntimeMaxCandidates = 256;
+
 static void DKRuntimeCollectViews(UIView *root,
-                                  NSMutableArray<NSDictionary *> *candidates) {
-    if (!root) return;
+                                  NSMutableArray<NSDictionary *> *candidates,
+                                  NSUInteger depth) {
+    if (!root || depth > 64 || candidates.count >= kDKRuntimeMaxCandidates) return;
     id owner = root.nextResponder;
     if (DKRuntimeContainsToken(NSStringFromClass(root.class)) ||
         DKRuntimeContainsToken(owner ? NSStringFromClass([owner class]) : @"")) {
         [candidates addObject:DKRuntimeCandidateForView(root)];
     }
-    for (UIView *subview in root.subviews) DKRuntimeCollectViews(subview, candidates);
+    for (UIView *subview in root.subviews) DKRuntimeCollectViews(subview, candidates, depth + 1);
 }
 
 static void DKRuntimeCollectVCs(UIViewController *controller,
                                 NSMutableArray<NSDictionary *> *candidates,
-                                NSHashTable *seen) {
-    if (!controller || [seen containsObject:controller]) return;
+                                NSHashTable *seen,
+                                NSUInteger depth) {
+    if (!controller || depth > 64 || candidates.count >= kDKRuntimeMaxCandidates) return;
+    if ([seen containsObject:controller]) return;
     [seen addObject:controller];
     NSString *className = NSStringFromClass(controller.class) ?: @"";
     BOOL loaded = controller.isViewLoaded;
@@ -225,10 +241,10 @@ static void DKRuntimeCollectVCs(UIViewController *controller,
         }];
     }
     for (UIViewController *child in controller.childViewControllers) {
-        DKRuntimeCollectVCs(child, candidates, seen);
+        DKRuntimeCollectVCs(child, candidates, seen, depth + 1);
     }
     if (controller.presentedViewController) {
-        DKRuntimeCollectVCs(controller.presentedViewController, candidates, seen);
+        DKRuntimeCollectVCs(controller.presentedViewController, candidates, seen, depth + 1);
     }
 }
 
@@ -236,8 +252,8 @@ static NSDictionary *DKRuntimeCollectCandidates(void) {
     NSMutableArray<NSDictionary *> *candidates = [NSMutableArray array];
     NSHashTable *seenVCs = [NSHashTable hashTableWithOptions:NSHashTableObjectPointerPersonality];
     for (UIWindow *window in DKDebugActiveWindows()) {
-        DKRuntimeCollectViews(window, candidates);
-        DKRuntimeCollectVCs(window.rootViewController, candidates, seenVCs);
+        DKRuntimeCollectViews(window, candidates, 0);
+        DKRuntimeCollectVCs(window.rootViewController, candidates, seenVCs, 0);
     }
 
     for (id object in DKAudioProbeObservedObjects()) {
@@ -323,8 +339,9 @@ NSDictionary *DKAudioRuntimeGlassTarget(void) {
     UIView *platter = DKGlassPlatterCurrent();
     UIWindow *window = bar.window ?: plus.window ?: DKDebugTargetWindow();
     CGRect unionRect = CGRectNull;
-    if (platter.window) unionRect = [platter convertRect:platter.bounds toView:window];
-    if (plus.window) {
+    // convertRect:toView: 只在同一窗口内有定义；跨窗口时坐标无意义，跳过。
+    if (platter.window && platter.window == window) unionRect = [platter convertRect:platter.bounds toView:window];
+    if (plus.window && plus.window == window) {
         CGRect plusRect = [plus convertRect:plus.bounds toView:window];
         unionRect = CGRectIsNull(unionRect) ? plusRect : CGRectUnion(unionRect, plusRect);
     }

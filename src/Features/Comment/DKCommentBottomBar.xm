@@ -19,6 +19,8 @@ static char kViewOriginalAccessibilityKey;
 
 static char kCommentEditingKey;
 static char kCommentVisibleKey;
+// 本控制器是否曾进入抑制/淡出态：从未进入且当前 Show 时，列表/边缘效果全树扫描必为 no-op，可跳过。
+static char kCommentEverFilledKey;
 
 static char kListNativeContentInsetKey;
 static char kListNativeIndicatorInsetKey;
@@ -106,7 +108,10 @@ static BOOL DKContainsVisibleEmoticonPanel(UIView *view, NSUInteger depth) {
     if (!view || depth > 5) return NO;
     for (UIView *subview in view.subviews) {
         if (subview.hidden || subview.alpha < 0.01 || CGRectIsEmpty(subview.bounds)) continue;
-        if ([NSStringFromClass(subview.class) isEqualToString:kDKEmoticonPanelClass]) return YES;
+        static Class emoticonClass;
+        if (!emoticonClass) emoticonClass = NSClassFromString(kDKEmoticonPanelClass);
+        if (emoticonClass ? subview.class == emoticonClass
+                          : [NSStringFromClass(subview.class) isEqualToString:kDKEmoticonPanelClass]) return YES;
         if (DKContainsVisibleEmoticonPanel(subview, depth + 1)) return YES;
     }
     return NO;
@@ -180,14 +185,20 @@ static void DKRestoreView(UIView *view) {
 
 static void DKSetListContentInset(AWEListKitMagicCollectionView *collectionView, UIEdgeInsets inset) {
     objc_setAssociatedObject(collectionView, &kListApplyingContentInsetKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    collectionView.contentInset = inset;
-    objc_setAssociatedObject(collectionView, &kListApplyingContentInsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    @try {
+        collectionView.contentInset = inset;
+    } @finally {
+        objc_setAssociatedObject(collectionView, &kListApplyingContentInsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
 }
 
 static void DKSetListIndicatorInset(AWEListKitMagicCollectionView *collectionView, UIEdgeInsets inset) {
     objc_setAssociatedObject(collectionView, &kListApplyingIndicatorInsetKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    collectionView.scrollIndicatorInsets = inset;
-    objc_setAssociatedObject(collectionView, &kListApplyingIndicatorInsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    @try {
+        collectionView.scrollIndicatorInsets = inset;
+    } @finally {
+        objc_setAssociatedObject(collectionView, &kListApplyingIndicatorInsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
 }
 
 // 抑制态下将列表 frame 撑满父视图高度，抵消原生预留的输入栏空间；退出回复后原生不再写 frame，须在状态重入时再撑一次。
@@ -278,9 +289,19 @@ static void DKRefreshCommentListsInView(UIView *view, BOOL forgetState) {
 // iOS 26+ 底部边缘雾化包含 ScrollEdgeEffectView 本体与 BackdropView 兄弟层，需一并抑制。
 static BOOL DKIsScrollEdgeEffectLayer(UIView *view) {
     if (!view) return NO;
+    static Class effectClass;
+    static Class backdropClass;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        effectClass = NSClassFromString(@"UIKit.ScrollEdgeEffectView");
+        // _TtCC5UIKit20ScrollEdgeEffectView12BackdropView
+        backdropClass = NSClassFromString(@"_TtCC5UIKit20ScrollEdgeEffectView12BackdropView");
+    });
+    if (effectClass || backdropClass) {
+        return view.class == effectClass || view.class == backdropClass;
+    }
     NSString *name = NSStringFromClass(view.class);
     if ([name isEqualToString:@"UIKit.ScrollEdgeEffectView"]) return YES;
-    // _TtCC5UIKit20ScrollEdgeEffectView12BackdropView
     return [name containsString:@"ScrollEdgeEffectView"] && [name containsString:@"BackdropView"];
 }
 
@@ -392,12 +413,26 @@ static void DKRefreshDetailInputBackgrounds(void) {
 
 #pragma mark - 评论控制器状态
 
+static BOOL DKAnyDetailBackgroundManaged(void) {
+    for (UIView *backgroundView in gDetailInputBackgroundViews.allObjects) {
+        if ([objc_getAssociatedObject(backgroundView, &kViewManagedKey) boolValue]) return YES;
+    }
+    return NO;
+}
+
 static void DKApplyCommentControllerState(AWECommentContainerViewController *controller) {
     if (!controller || !controller.isViewLoaded) return;
 
     BOOL standard = DKCommentControllerIsStandard(controller);
     DKDisplayMode mode = DKCommentBarMode();
-    BOOL suppress = DKCommentControllerShouldSuppress(controller);
+    // suppress/fade/fill 共用同一组判据，只算一次（含表情面板子树扫描）。
+    BOOL active = standard && mode != DKDisplayModeShow
+        && [objc_getAssociatedObject(controller, &kCommentVisibleKey) boolValue]
+        && ![objc_getAssociatedObject(controller, &kCommentEditingKey) boolValue]
+        && !DKContainsVisibleEmoticonPanel(DKCommentInputContainer(controller), 0);
+    BOOL suppress = active && mode == DKDisplayModeRemove;
+    BOOL fade = active && mode == DKDisplayModeHide;
+    BOOL fill = suppress || fade;
     if (mode == DKDisplayModeShow || !standard) {
         objc_setAssociatedObject(controller, &kCommentEditingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -408,12 +443,28 @@ static void DKApplyCommentControllerState(AWECommentContainerViewController *con
     } else {
         DKRestoreView(inputView);
     }
-    DKAdjustFade(inputView, DKCommentControllerShouldFade(controller) ? 0.0 : 1.0, CGSizeZero);
+    DKAdjustFade(inputView, fade ? 0.0 : 1.0, CGSizeZero);
     DKCommentGlassRefreshInputCoverage(inputView);
 
+    BOOL everFilled = [objc_getAssociatedObject(controller, &kCommentEverFilledKey) boolValue];
+    if (fill && !everFilled) {
+        objc_setAssociatedObject(controller, &kCommentEverFilledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        everFilled = YES;
+    }
+    // Show 且从未抑制过：列表 inset 与边缘效果必为原生状态，跳过两轮全树扫描；
+    // 详情底栏仅在独立开关开启或已有被接管底栏时才需要刷新。
+    if (mode == DKDisplayModeShow && standard && !everFilled) {
+        if (DKPrefBool(DKKeyDetailHideBottomBar) || DKAnyDetailBackgroundManaged()) {
+            DKRefreshDetailInputBackgrounds();
+        }
+        return;
+    }
     DKRefreshCommentListsInView(controller.view, mode == DKDisplayModeShow || !standard);
-    DKApplyCommentEdgeEffectState(controller, DKCommentControllerShouldFill(controller));
+    DKApplyCommentEdgeEffectState(controller, fill);
     DKRefreshDetailInputBackgrounds();
+    if (!fill && (mode == DKDisplayModeShow || !standard)) {
+        objc_setAssociatedObject(controller, &kCommentEverFilledKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
 }
 
 static void DKRestoreCommentControllerState(AWECommentContainerViewController *controller) {
@@ -425,6 +476,7 @@ static void DKRestoreCommentControllerState(AWECommentContainerViewController *c
     DKCommentGlassRefreshInputCoverage(inputView);
     DKRefreshCommentListsInView(controller.view, YES);
     DKApplyCommentEdgeEffectState(controller, NO);
+    objc_setAssociatedObject(controller, &kCommentEverFilledKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static AWECommentContainerViewController *DKCommentControllerForTextView(UIView *textView) {

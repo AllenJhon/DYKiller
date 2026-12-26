@@ -27,6 +27,12 @@ NSString *DKMediaFileExtension(NSURL *file);
 // 视频轨编码为 avc1 / hvc1 / hev1 时可写入相册；codec 返回四字符编码。
 BOOL DKMediaVideoPlayable(NSURL *file, NSString **codec);
 BOOL DKMediaVideoHasAudio(NSURL *file);
+// 视频音轨存在且采样可听（非静音轨）；无音轨或纯静音返回 NO。
+BOOL DKMediaVideoAudioAudible(NSURL *file);
+// 图片可解码校验：类型、尺寸/总像素/帧数上限、首帧完整解码（GIF 另做全帧校验）。
+BOOL DKMediaImageValid(NSURL *file);
+// 音频容器/音轨校验：可识别容器、含音频轨、时长有限且在上限内。
+BOOL DKMediaAudioValid(NSURL *file);
 NSUInteger DKMediaFrameCount(NSURL *file);
 // 验证真实 GIF 类型、完整解码状态及每帧的可解码性。
 BOOL DKMediaGIFValid(NSURL *file);

@@ -13,7 +13,9 @@ static BOOL gProfileSyncing;
 static BOOL gImmersionScheduled;
 
 static char kDKMallBottomConstantKey;
+static char kDKMallImmersionStateKey;
 static char kDKProfileStickBottomInsetKey;
+static char kDKProfileStickImmersionStateKey;
 static char kDKProfileImmersionStateKey;
 
 BOOL DKTabBarPageImmersionActive(void) {
@@ -53,16 +55,26 @@ static void DKMallSyncBottomImmersion(AWEECMallBaseViewController *vc) {
     NSLayoutConstraint *bottomConstraint = DKMallFindBottomConstraint(vc.view, mallMainVC.view);
     if (!bottomConstraint) return;
 
+    BOOL active = DKTabBarPageImmersionActive();
     NSNumber *savedConstant = objc_getAssociatedObject(bottomConstraint, &kDKMallBottomConstantKey);
-    if (!savedConstant && fabs(bottomConstraint.constant) > 0.5) {
+    NSNumber *lastActive = objc_getAssociatedObject(bottomConstraint, &kDKMallImmersionStateKey);
+    if (!active && lastActive && !lastActive.boolValue) {
+        // 已处于非沉浸态：当前常量是宿主值，旋转/安全区/底栏高度变化后同步更新保存值，
+        // 避免下次关闭沉浸恢复旧值。刚从沉浸切回的那一轮不更新（当前 0 是我们写的）。
+        savedConstant = @(bottomConstraint.constant);
+        objc_setAssociatedObject(bottomConstraint, &kDKMallBottomConstantKey,
+            savedConstant, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (!savedConstant && fabs(bottomConstraint.constant) > 0.5) {
         savedConstant = @(bottomConstraint.constant);
         objc_setAssociatedObject(bottomConstraint, &kDKMallBottomConstantKey,
             savedConstant, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    objc_setAssociatedObject(bottomConstraint, &kDKMallImmersionStateKey,
+        @(active), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!savedConstant) return;
 
     // 约束常量改动后由 Auto Layout 排入下一轮布局，不在布局回调里强制重排。
-    CGFloat targetConstant = DKTabBarPageImmersionActive() ? 0.0 : savedConstant.doubleValue;
+    CGFloat targetConstant = active ? 0.0 : savedConstant.doubleValue;
     if (fabs(bottomConstraint.constant - targetConstant) > 0.01) {
         bottomConstraint.constant = targetConstant;
     }
@@ -83,15 +95,24 @@ static void DKProfileSyncStickInset(AWEProfileBaseContainerViewController *vc, U
     if (!vc.isInUserHomePage || vc.isInLandingPage) return;
 
     UIEdgeInsets insets = collectionView.contentInset;
+    BOOL active = DKTabBarPageImmersionActive();
     NSNumber *savedBottom = objc_getAssociatedObject(collectionView, &kDKProfileStickBottomInsetKey);
-    if (!savedBottom && insets.bottom > 0.5) {
+    NSNumber *lastActive = objc_getAssociatedObject(collectionView, &kDKProfileStickImmersionStateKey);
+    if (!active && lastActive && !lastActive.boolValue) {
+        // 非沉浸态同步宿主当前 inset 到保存值（同商城约束逻辑）。
+        savedBottom = @(insets.bottom);
+        objc_setAssociatedObject(collectionView, &kDKProfileStickBottomInsetKey,
+            savedBottom, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (!savedBottom && insets.bottom > 0.5) {
         savedBottom = @(insets.bottom);
         objc_setAssociatedObject(collectionView, &kDKProfileStickBottomInsetKey,
             savedBottom, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    objc_setAssociatedObject(collectionView, &kDKProfileStickImmersionStateKey,
+        @(active), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!savedBottom) return;
 
-    CGFloat targetBottom = DKTabBarPageImmersionActive() ? 0.0 : savedBottom.doubleValue;
+    CGFloat targetBottom = active ? 0.0 : savedBottom.doubleValue;
     if (fabs(insets.bottom - targetBottom) > 0.01) {
         insets.bottom = targetBottom;
         collectionView.contentInset = insets;
@@ -110,7 +131,7 @@ static void DKProfileSyncContainer(AWEProfileBaseContainerViewController *vc) {
     DKProfileSyncStickInset(vc, stickCV);
 
     BOOL active = DKTabBarPageImmersionActive();
-    NSNumber *lastState = objc_getAssociatedObject(vc, &kDKProfileImmersionStateKey);
+    id lastState = objc_getAssociatedObject(vc, &kDKProfileImmersionStateKey);
     AWETabContainerSectionController *tabSection =
         [vc respondsToSelector:@selector(tabContainerSectionController)] ? vc.tabContainerSectionController : nil;
     CGFloat expectedHeight = [vc heightForSectionController:tabSection];
@@ -126,10 +147,12 @@ static void DKProfileSyncContainer(AWEProfileBaseContainerViewController *vc) {
         }
     }
 
-    if (lastState && lastState.boolValue == active && !cellHeightMismatch) {
-        return;
-    }
-    objc_setAssociatedObject(vc, &kDKProfileImmersionStateKey, @(active), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // 收敛判定：同一沉浸状态 + 同一预期高度只全量重排一次。cell 高度长期与预期不一致时
+    // mismatch 恒真，旧逻辑每次布局都 invalidate+逐 cell layoutIfNeeded，主页滑动持续重排。
+    NSString *signature = [NSString stringWithFormat:@"%d|%.1f|%d",
+        active, expectedHeight, cellHeightMismatch];
+    if ([lastState isEqual:signature]) return;
+    objc_setAssociatedObject(vc, &kDKProfileImmersionStateKey, signature, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     gProfileSyncing = YES;
     [stickCV.collectionViewLayout invalidateLayout];
@@ -253,7 +276,9 @@ NSString *DKTabBarPageImmersionStatus(void) {
 
 - (void)viewDidLayoutSubviews {
     %orig;
-    DKProfileSyncContainer(self);
+    // 不在布局回调里同步全量强制布局，合并到下一 runloop（已有 coalesced 调度）。
+    DKProfileTrackContainer(self);
+    DKTabBarPageImmersionSetNeedsUpdate();
 }
 
 %end

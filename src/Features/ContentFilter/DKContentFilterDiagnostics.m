@@ -43,7 +43,7 @@ void DKFilterRecordInsert(DKFilterInsertDecision decision, DKFilterCardKind kind
 
 id DKFilterArray(id array, id controller, DKFilterStage stage) {
     DKFilterConfig config = DKFilterCurrentConfig();
-    DKFilterSource source = DKFilterControllerSource(controller);
+    DKFilterSource source = (stage & ~DKFilterStageAds) ? DKFilterControllerSource(controller) : DKFilterSourceUnknown;
     DKFilterCounts counts;
     id filtered = DKFilterApplyArray(array, config, source, stage, &counts);
     os_unfair_lock_lock(&gDKFilterStatsLock);

@@ -45,6 +45,15 @@ static void DKFilterSyncFeedSource(AWEFeedTableViewController *owner, NSString *
 %end
 %end
 
+%group DKFilterFeedCurrentRefer
+%hook AWEFeedTableViewController
+- (void)setCurrentReferString:(id)source {
+    %orig;
+    DKFilterSyncFeedSource(self, @"来源:当前语义来源绑定");
+}
+%end
+%end
+
 %group DKFilterFeedSetup
 %hook AWEFeedTableViewController
 - (void)setupFeedContainerWithType:(long long)type dataController:(id)data {
@@ -66,6 +75,10 @@ static void DKFilterSyncFeedSource(AWEFeedTableViewController *owner, NSString *
     install = controller && DKFilterMethod(cls, @selector(setReferString:), "v", @[@"@"]);
     if (install) { %init(DKFilterFeedRefer); }
     DKFilterRegisterHook(@"来源:语义来源绑定", install, NO);
+    // currentReferString 只读使用会漏掉其后续变更；setter 存在时同步（头文件仅声明 getter，故可选）。
+    install = controller && DKFilterMethod(cls, @selector(setCurrentReferString:), "v", @[@"@"]);
+    if (install) { %init(DKFilterFeedCurrentRefer); }
+    DKFilterRegisterHook(@"来源:当前语义来源绑定", install, YES);
     install = controller && DKFilterMethod(cls, @selector(setupFeedContainerWithType:dataController:), "v", @[@"q", @"@"]);
     if (install) { %init(DKFilterFeedSetup); }
     DKFilterRegisterHook(@"来源:容器配置", install, NO);

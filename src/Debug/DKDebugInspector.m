@@ -58,8 +58,9 @@
 
 static DKDebugOverlayWindow *DKDebugWindow;
 static DKDebugOverlayViewController *DKDebugController;
-static BOOL DKDebugInstalled;
 static BOOL DKDebugExportBusy;
+static NSMutableArray<id> *DKDebugObserverTokens;
+static BOOL DKDebugRefreshPending;
 
 #pragma mark - UI 工具
 
@@ -67,13 +68,25 @@ static BOOL DKIsDebugOverlayWindow(UIWindow *window) {
     return [NSStringFromClass(window.class) hasPrefix:@"DKDebug"];
 }
 
+// presenter 已在 present 时直接 present 会被 UIKit 丢弃（只打警告），
+// 沿 presented 链走到最顶层再弹，错误提示才不会静默消失。
+static UIViewController *DKTopmostPresenter(UIViewController *presenter) {
+    UIViewController *top = presenter;
+    for (NSUInteger i = 0; top.presentedViewController && i < 32; i++) {
+        if (top.presentedViewController.isBeingDismissed) break;
+        top = top.presentedViewController;
+    }
+    return top;
+}
+
 static void DKPresentError(UIViewController *presenter, NSString *message) {
+    if (!presenter) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"导出失败"
                                                                        message:message ?: @"未知错误"
                                                                 preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleCancel handler:nil]];
-        [presenter presentViewController:alert animated:YES completion:nil];
+        [DKTopmostPresenter(presenter) presentViewController:alert animated:YES completion:nil];
     });
 }
 
@@ -112,7 +125,7 @@ static void DKShareExport(DKDebugExportResult *result, UIViewController *present
                                             __unused NSError *activityError) {
         DKDebugCleanupExport(result);
     };
-    [presenter presentViewController:activity animated:YES completion:nil];
+    [DKTopmostPresenter(presenter) presentViewController:activity animated:YES completion:nil];
 }
 
 static void DKSetProgress(UIAlertController *alert, NSString *text) {
@@ -161,7 +174,7 @@ static void DKCreateExportInBackground(DKDebugExportContext *context,
 
 static void DKStartExport(DKDebugExportContext *context, DKDebugExportMode mode) {
     UIViewController *presenter = context.presenter ?: DKDebugController;
-    if (!presenter) return;
+    if (!presenter || presenter.presentedViewController) return;
     if (DKDebugExportBusy) {
         DKPresentError(presenter, @"已有调试采集或导出正在进行");
         return;
@@ -263,7 +276,7 @@ static void DKEnsureDebugWindow(void) {
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    if (!self.didPlaceButton) {
+    if (!self.didPlaceButton && self.view.bounds.size.width > 0 && self.view.bounds.size.height > 0) {
         UIEdgeInsets insets = self.view.safeAreaInsets;
         CGFloat x = self.view.bounds.size.width - insets.right - 12.0 - 24.0;
         CGFloat y = insets.top + 12.0 + 24.0;
@@ -278,9 +291,9 @@ static void DKEnsureDebugWindow(void) {
     CGFloat halfW = self.wrenchButton.bounds.size.width / 2.0;
     CGFloat halfH = self.wrenchButton.bounds.size.height / 2.0;
     CGFloat minX = insets.left + halfW + 6.0;
-    CGFloat maxX = self.view.bounds.size.width - insets.right - halfW - 6.0;
+    CGFloat maxX = MAX(minX, self.view.bounds.size.width - insets.right - halfW - 6.0);
     CGFloat minY = insets.top + halfH + 6.0;
-    CGFloat maxY = self.view.bounds.size.height - insets.bottom - halfH - 6.0;
+    CGFloat maxY = MAX(minY, self.view.bounds.size.height - insets.bottom - halfH - 6.0);
     CGPoint c = self.wrenchButton.center;
     c.x = MIN(MAX(c.x, minX), maxX);
     c.y = MIN(MAX(c.y, minY), maxY);
@@ -371,6 +384,7 @@ static void DKEnsureDebugWindow(void) {
 }
 
 - (void)startAudioExportWithDeclaredState:(NSString *)declaredState {
+    if (self.presentedViewController) return;
     if (DKDebugExportBusy || DKAudioProbeIsCaptureActive()) {
         DKPresentError(self, @"已有调试采集或导出正在进行");
         return;
@@ -453,12 +467,26 @@ static void DKEnsureDebugWindow(void) {
 #pragma mark - 对外入口
 
 void DKDebugInspectorRefreshOverlay(void) {
+    // 关着且浮层从没建过时直接返回：UIWindow 的 becomeKey/setHidden hook
+    // 在每次窗口变化时都会调到这里，不该为一个关闭的功能排主队列任务。
+    if (!DKDebugWindow && !DKPrefBool(DKKeyDebugInspectorEnabled)) return;
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ DKDebugInspectorRefreshOverlay(); });
+        return;
+    }
+    // 合并同一轮 runloop 内的重复刷新（becomeKey + setHidden + 通知常连发）。
+    if (DKDebugRefreshPending) return;
+    DKDebugRefreshPending = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
+        DKDebugRefreshPending = NO;
         BOOL enabled = DKPrefBool(DKKeyDebugInspectorEnabled);
         if (!enabled) {
             if (DKDebugWindow) {
+                BOOL wasKey = DKDebugWindow.isKeyWindow;
                 DKDebugWindow.hidden = YES;
-                [DKDebugTargetWindow() makeKeyWindow];
+                // 只在浮层自己占着 key 时才把 key 还给目标窗口；
+                // 无条件 makeKeyWindow 会抢走键盘/弹窗刚拿到的 key。
+                if (wasKey) [DKDebugTargetWindow() makeKeyWindow];
             }
             return;
         }
@@ -466,27 +494,29 @@ void DKDebugInspectorRefreshOverlay(void) {
         DKEnsureDebugWindow();
         DKDebugWindow.frame = DKDebugScreenBounds();
         DKDebugWindow.hidden = NO;
-        UIWindow *targetWindow = DKDebugTargetWindow();
-        if (targetWindow && !targetWindow.isKeyWindow) [targetWindow makeKeyWindow];
+        // 浮层不该成为 key window（会吞键盘与状态栏样式）；万一成了，把 key 还回去。
+        // 其余情况不碰 key：别的窗口刚 becomeKey 时抢回来会打断它。
+        if (DKDebugWindow.isKeyWindow) [DKDebugTargetWindow() makeKeyWindow];
     });
 }
 
 void DKDebugInspectorInstall(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (DKDebugInstalled) {
-            DKDebugInspectorRefreshOverlay();
-            return;
-        }
-        DKDebugInstalled = YES;
-
+    // dispatch_once + token 保存：入口多处调用也只注册一遍观察者。
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        DKDebugObserverTokens = [NSMutableArray array];
         NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
-        [nc addObserverForName:UIWindowDidBecomeKeyNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+        id keyToken = [nc addObserverForName:UIWindowDidBecomeKeyNotification object:nil
+                                       queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
             if (DKIsDebugOverlayWindow((UIWindow *)note.object)) return;
             DKDebugInspectorRefreshOverlay();
         }];
-        [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+        id activeToken = [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil
+                                          queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
             DKDebugInspectorRefreshOverlay();
         }];
-        DKDebugInspectorRefreshOverlay();
+        if (keyToken) [DKDebugObserverTokens addObject:keyToken];
+        if (activeToken) [DKDebugObserverTokens addObject:activeToken];
     });
+    DKDebugInspectorRefreshOverlay();
 }

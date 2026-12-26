@@ -39,21 +39,29 @@ NSArray<NSDictionary *> *DKLongPressMenuCatalog(DKLongPressMenuKind kind) {
 void DKLongPressMenuRecord(DKLongPressMenuKind kind, NSArray<NSDictionary *> *entries) {
     if (entries.count == 0) return;
     NSArray<NSDictionary *> *old = DKLongPressMenuCatalog(kind);
-    NSMutableSet<NSString *> *known = [NSMutableSet set];
-    for (NSDictionary *entry in old) [known addObject:DKEntryID(entry)];
-
     NSMutableArray *catalog = [old mutableCopy];
+    NSMutableDictionary<NSString *, NSNumber *> *indexByID = [NSMutableDictionary dictionary];
+    for (NSUInteger i = 0; i < catalog.count; i++) indexByID[DKEntryID(catalog[i])] = @(i);
+    BOOL changed = NO;
     for (NSDictionary *entry in entries) {
         NSString *itemID = DKEntryID(entry);
-        if (!itemID || [known containsObject:itemID]) continue;
-        [known addObject:itemID];
+        if (!itemID) continue;
         id title = entry[DKLongPressMenuFieldTitle];
-        [catalog addObject:@{
-            DKLongPressMenuFieldID: itemID,
-            DKLongPressMenuFieldTitle: [title isKindOfClass:NSString.class] && [title length] ? title : itemID,
-        }];
+        NSString *shown = [title isKindOfClass:NSString.class] && [title length] ? title : itemID;
+        if (shown.length > 128) shown = [shown substringToIndex:128];
+        NSNumber *index = indexByID[itemID];
+        if (!index) {
+            if (catalog.count >= 200) continue; // 目录封顶，避免异常标识无限累积
+            indexByID[itemID] = @(catalog.count);
+            [catalog addObject:@{ DKLongPressMenuFieldID: itemID, DKLongPressMenuFieldTitle: shown }];
+            changed = YES;
+        } else if (![catalog[index.unsignedIntegerValue][DKLongPressMenuFieldTitle] isEqual:shown]) {
+            catalog[index.unsignedIntegerValue] = @{ DKLongPressMenuFieldID: itemID,
+                                                     DKLongPressMenuFieldTitle: shown };
+            changed = YES;
+        }
     }
-    if (catalog.count == old.count) return;
+    if (!changed) return;
     [NSUserDefaults.standardUserDefaults setObject:catalog forKey:DKCatalogKey(kind)];
 }
 

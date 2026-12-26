@@ -1,5 +1,6 @@
 // DKShareImagePlate.c — 按外缘连通性从预乘 RGBA 图片中剥离中性底板，保留独立图标前景。
 #include "DKShareImagePlate.h"
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -25,6 +26,9 @@ static bool DKSharePlatePixel(const uint8_t *p, const uint8_t *plate) {
 
 bool DKShareRemoveImagePlate(uint8_t *pixels, size_t width, size_t height, size_t stride) {
     if (!pixels || !width || !height) return false;
+    // stride 必须容纳一行像素，且整图字节数与像素计数不得溢出 size_t。
+    if (width > SIZE_MAX / 4 || stride < width * 4) return false;
+    if (height > SIZE_MAX / stride || width > SIZE_MAX / height) return false;
     uint32_t candidate = 0;
     size_t votes = 0, eligible = 0, band = 0;
     size_t insetX = width / 4, insetY = height / 4;
@@ -49,10 +53,11 @@ bool DKShareRemoveImagePlate(uint8_t *pixels, size_t width, size_t height, size_
         if (value == candidate) matches++;
     }
     // 底板须在中性样本中占多数，并覆盖外周区域至少四分之一。
-    if (matches * 2 <= eligible || matches * 4 < band) return false;
+    if (matches <= eligible / 2 || matches <= (band - 1) / 4) return false;
     uint8_t plate[4];
     memcpy(plate, &candidate, sizeof(plate));
     size_t count = width * height, head = 0, tail = 0;
+    if (count > SIZE_MAX / sizeof(size_t)) return false;
     size_t *queue = malloc(count * sizeof(size_t));
     uint8_t *visited = calloc(count, 1);
     if (!queue || !visited) { free(queue); free(visited); return false; }

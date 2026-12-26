@@ -15,13 +15,22 @@ static os_unfair_lock gDKSourceLock = OS_UNFAIR_LOCK_INIT;
 
 void DKFilterBindSource(id owner, id controller, NSString *source) {
     if (!owner) return;
-    NSString *name = [source isKindOfClass:NSString.class] ? [source copy] : nil;
+    NSString *name = [source isKindOfClass:NSString.class]
+        ? [source stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : nil;
+    if (!name.length) name = nil;
     os_unfair_lock_lock(&gDKSourceLock);
     DKFilterOwnerBinding *binding = objc_getAssociatedObject(owner, &kDKFilterOwnerKey);
     id previous = binding.controller;
-    if (previous != controller && previous) {
+    if (previous && (previous != controller || !name)) {
         NSMutableArray *records = objc_getAssociatedObject(previous, &kDKFilterBindingsKey);
         [records removeObjectIdenticalTo:binding];
+    }
+    // 空来源不建绑定，也不保留旧绑定毒化共享控制器（令其误判冲突）；来源明确后再绑定。
+    if (!name) {
+        binding.controller = nil;
+        binding.source = nil;
+        os_unfair_lock_unlock(&gDKSourceLock);
+        return;
     }
     if (!binding) {
         binding = [DKFilterOwnerBinding new];
@@ -47,16 +56,20 @@ void DKFilterBindSource(id owner, id controller, NSString *source) {
 
 DKFilterSource DKFilterControllerSource(id controller) {
     os_unfair_lock_lock(&gDKSourceLock);
-    NSArray<DKFilterOwnerBinding *> *records = objc_getAssociatedObject(controller, &kDKFilterBindingsKey);
-    BOOL recommended = NO, other = NO, unknown = NO;
+    NSMutableArray<DKFilterOwnerBinding *> *records = objc_getAssociatedObject(controller, &kDKFilterBindingsKey);
+    BOOL recommended = NO, other = NO;
+    NSIndexSet *expired = [records indexesOfObjectsPassingTest:^BOOL(DKFilterOwnerBinding *record, NSUInteger index, BOOL *stop) {
+        return !record.owner || record.controller != controller;
+    }];
+    [records removeObjectsAtIndexes:expired];
     for (DKFilterOwnerBinding *record in records) {
-        if (!record.owner || record.controller != controller) continue;
-        if (!record.source.length) unknown = YES;
-        else if ([record.source isEqualToString:@"homepage_hot"]) recommended = YES;
+        // 空来源不计冲突（防御：正常路径已不为其建绑定）。
+        if (!record.source.length) continue;
+        if ([record.source isEqualToString:@"homepage_hot"]) recommended = YES;
         else other = YES;
     }
     os_unfair_lock_unlock(&gDKSourceLock);
-    if ((recommended && other) || (unknown && (recommended || other))) return DKFilterSourceConflict;
+    if (recommended && other) return DKFilterSourceConflict;
     if (other) return DKFilterSourceOther;
     if (recommended) return DKFilterSourceRecommended;
     return DKFilterSourceUnknown;

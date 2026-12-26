@@ -823,7 +823,18 @@ static UIView *DKGlassFindPlatter(UIView *root) {
 }
 
 static UIView *DKGlassFindCollapsePlatter(void) {
-    if (gCollapsePlatter) return gCollapsePlatter;
+    if (gCollapsePlatter) {
+        // 缓存校验：仍须是当前胶囊的同级底板且保持正方形，否则 UIKit 已重建底板，
+        // 旧缓存指向脱离层级的视图，作废重新识别。
+        Class cachedClass = DKGlassPlatterClass();
+        BOOL valid = cachedClass && gPlatter && gCollapsePlatter != gPlatter
+            && [gCollapsePlatter isKindOfClass:cachedClass]
+            && gCollapsePlatter.superview != nil
+            && gCollapsePlatter.superview == gPlatter.superview
+            && DKGlassIsCollapseShape(gCollapsePlatter);
+        if (valid) return gCollapsePlatter;
+        gCollapsePlatter = nil;
+    }
     Class platterClass = DKGlassPlatterClass();
     if (!platterClass || !gBarHost || !gPlatter) return nil;
     for (UIView *sibling in gPlatter.superview.subviews) {

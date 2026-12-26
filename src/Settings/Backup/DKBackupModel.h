@@ -64,6 +64,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) NSUInteger clearedImages;                          // 可见变化中清除的图片数
 /// 提交时未能写入的项标题，由 DKBackupStore 填写。
 @property (nonatomic, copy) NSArray<NSString *> *unwrittenTitles;
+/// 部分写入失败且回滚也未完全成功：当前状态既非原样也非目标，需靠撤销快照恢复。
+@property (nonatomic) BOOL partialFailure;
 @end
 
 #ifdef __cplusplus

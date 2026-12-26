@@ -38,13 +38,19 @@ static char kCoverOriginalColorKey;    // 遮盖层：抖音写的底色
 static char kGlassClearModeKey;         // 玻璃：当前 effect 是否按 Clear 构造
 static char kGlassMaterializingKey;     // 玻璃：已排入 materialize，防止重复排队
 static char kFoldMaskedHiddenKey;       // 被折叠条盖住的兄弟：抖音原本的 hidden
+static char kGlassShapeKey;             // 玻璃：上次写入的 shape，避免每轮重建 cornerConfiguration
+static char kGlassRadiusKey;            // 玻璃：上次写入的半径（Field 为槽位半径，-1 表示 capsule）
 
 // 会话内是否接管过槽位，用于未开启时跳过查找与还原。
 static BOOL gEverAttached = NO;
 static NSHashTable *gGlassCarriers = nil;
 static NSHashTable *gClearedCovers = nil;
 static NSHashTable *gFoldMaskedViews = nil;
-static __weak UIWindowScene *gObservedScene = nil;
+static NSHashTable<UIWindowScene *> *gObservedScenes = nil;
+// 已接管的槽位/遮盖层计数：为 0 时 UIView setBackgroundColor: hook 直接放行，
+// 不在全 App 热路径上做 associated object 查找。视图未经 detach 直接释放时
+// 计数只会偏高（多几次查找），不会误拦。
+static NSInteger gGlassColorGuardCount = 0;
 static NSUInteger gRenderOptimizeBlocks = 0;
 static __weak UIView *gLastPanelSlot = nil;
 static __weak UIView *gLastFieldSlot = nil;
@@ -206,8 +212,10 @@ static void DKApplyGlassStyle(UIUserInterfaceStyle style, BOOL animated) API_AVA
 // 挂在场景上监听深浅色：系统一切换就重配，否则只能等抖音下一次布局才更新。
 static void DKObserveGlassStyle(UIView *host) API_AVAILABLE(ios(26.0)) {
     UIWindowScene *scene = host.window.windowScene;
-    if (!scene || scene == gObservedScene) return;
-    gObservedScene = scene;
+    if (!scene) return;
+    if (!gObservedScenes) gObservedScenes = [NSHashTable weakObjectsHashTable];
+    if ([gObservedScenes containsObject:scene]) return;
+    [gObservedScenes addObject:scene];
     [scene registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ]
                        withHandler:^(UIWindowScene *changed, __unused UITraitCollection *previous) {
         DKApplyGlassStyle(changed.traitCollection.userInterfaceStyle, YES);
@@ -324,6 +332,15 @@ static UIVisualEffectView *DKMakeGlassShell(DKGlassShape shape) API_AVAILABLE(io
 // 圆角必须写在玻璃自身的 cornerConfiguration 上：宿主 masksToBounds 只会硬裁，玻璃得不到折射与高光。
 static void DKApplyGlassShape(UIVisualEffectView *glass, UIView *slot, DKGlassShape shape)
     API_AVAILABLE(ios(26.0)) {
+    CGFloat cacheRadius = shape == DKGlassShapeBarFlat ? 0.0
+        : shape == DKGlassShapeField ? (slot.layer.cornerRadius > 0.0 ? slot.layer.cornerRadius : -1.0)
+        : (slot.layer.cornerRadius > 0.0 ? slot.layer.cornerRadius : kDKTopRadiusFloor);
+    NSNumber *lastShape = objc_getAssociatedObject(glass, &kGlassShapeKey);
+    NSNumber *lastRadius = objc_getAssociatedObject(glass, &kGlassRadiusKey);
+    if (lastShape.integerValue == (NSInteger)shape && lastShape
+        && fabs(lastRadius.doubleValue - cacheRadius) < 0.01) return;
+    objc_setAssociatedObject(glass, &kGlassShapeKey, @((NSInteger)shape), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(glass, &kGlassRadiusKey, @(cacheRadius), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     // BarFlat 与 BarRounded 间切换必须显式写回 0 半径，不能留着上一次的圆角。
     if (shape == DKGlassShapeBarFlat) {
         glass.cornerConfiguration =
@@ -378,6 +395,7 @@ static BOOL DKClearSlotColor(UIView *slot) {
     UIColor *current = slot.backgroundColor;
     if (!DKColorIsOpaque(current)) return NO;
     objc_setAssociatedObject(slot, &kSlotOriginalColorKey, current, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    gGlassColorGuardCount++;
     slot.backgroundColor = UIColor.clearColor;
     gEverAttached = YES;
     return YES;
@@ -412,6 +430,7 @@ static void DKClearCoverColor(UIView *view) {
     if (!DKColorIsOpaque(view.backgroundColor)) return;
     objc_setAssociatedObject(view, &kCoverOriginalColorKey,
                              view.backgroundColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    gGlassColorGuardCount++;
     [gClearedCovers addObject:view];
     view.backgroundColor = UIColor.clearColor;
 }
@@ -436,6 +455,7 @@ static void DKRestoreCoverColor(UIView *view) {
     UIColor *original = objc_getAssociatedObject(view, &kCoverOriginalColorKey);
     if (!original) return;
     objc_setAssociatedObject(view, &kCoverOriginalColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (gGlassColorGuardCount > 0) gGlassColorGuardCount--;
     view.backgroundColor = original;
 }
 
@@ -459,6 +479,8 @@ static UIView *DKAttachGlass(UIView *slot, DKGlassShape shape, BOOL requireOpaqu
     if (!glass) {
         glass = DKMakeGlassShell(shape);
         objc_setAssociatedObject(slot, &kSlotGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        // 透明槽位尚无原色 key，宿主之后写不透明色也要靠 hook 拦截并记录基线。
+        gGlassColorGuardCount++;
         [gGlassCarriers addObject:glass];
         gEverAttached = YES;
     }
@@ -474,10 +496,13 @@ static void DKDetachGlass(UIView *slot) {
     if (!glass && !original) return;
 
     [glass removeFromSuperview];
-    if (original) slot.backgroundColor = original;
-
+    // 先摘 key 并扣计数再写回原色，否则自家 UIView hook 会把恢复写入拦成 clear，
+    // 关闭玻璃后槽位保持透明。
     objc_setAssociatedObject(slot, &kSlotOriginalColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(slot, &kSlotGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    gGlassColorGuardCount -= (glass ? 1 : 0) + (original ? 1 : 0);
+    if (gGlassColorGuardCount < 0) gGlassColorGuardCount = 0;
+    if (original) slot.backgroundColor = original;
 }
 
 #pragma mark - 让位
@@ -674,6 +699,7 @@ static void DKCommentGlassSync(UIViewController *controller) API_AVAILABLE(ios(2
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
 
+    @try {
     panelGlass = (UIVisualEffectView *)DKAttachGlass(panel, DKGlassShapeTopRounded, NO);
     if (panelGlass) {
         gLastPanelSlot = panel;
@@ -687,7 +713,9 @@ static void DKCommentGlassSync(UIViewController *controller) API_AVAILABLE(ios(2
         DKSyncPanelGlassHeight();
     }
 
-    [CATransaction commit];
+    } @finally {
+        [CATransaction commit];
+    }
 
     if (panelGlass) {
         DKApplyGlassStyle(style, YES);
@@ -725,14 +753,26 @@ static void DKCommentGlassSync(UIViewController *controller) API_AVAILABLE(ios(2
 
 %end
 
+// 与 DKCommentFullBackdrop 的 UIView hook 并存：key 不重叠、作用视图不同，
+// 初始化顺序不影响结果，故不合并；本 hook 靠计数快速短路。ChatInput 子类 hook
+// 经 %orig 进入本链，其视图不带下列 key，不会被拦截。
 %hook UIView
 
 - (void)setBackgroundColor:(UIColor *)color {
-    if ((objc_getAssociatedObject(self, &kCoverOriginalColorKey)
-         || objc_getAssociatedObject(self, &kSlotOriginalColorKey))
-        && DKColorIsOpaque(color)) {
-        %orig(UIColor.clearColor);
-        return;
+    if (gGlassColorGuardCount > 0 && DKColorIsOpaque(color)) {
+        if (objc_getAssociatedObject(self, &kCoverOriginalColorKey)) {
+            // 主题切换写新色时更新恢复基线，避免关闭后恢复旧主题色。
+            objc_setAssociatedObject(self, &kCoverOriginalColorKey, color, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            %orig(UIColor.clearColor);
+            return;
+        }
+        if (objc_getAssociatedObject(self, &kSlotOriginalColorKey)
+            || objc_getAssociatedObject(self, &kSlotGlassKey)) {
+            if (!objc_getAssociatedObject(self, &kSlotOriginalColorKey)) gGlassColorGuardCount++;
+            objc_setAssociatedObject(self, &kSlotOriginalColorKey, color, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            %orig(UIColor.clearColor);
+            return;
+        }
     }
     %orig;
 }

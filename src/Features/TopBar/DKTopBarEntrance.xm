@@ -26,9 +26,13 @@ static char kDKEntranceInteractionKey;
 // 隐藏用全透明 mask（不改 hidden/alpha，保留点击命中）；移除才额外在 hitTest 或副本交互上禁用点击。
 // 槽位子树只有两三层，按类名找入口视图。
 static DKTopBarEntranceKind DKEntranceKindInView(UIView *view, NSInteger depth) {
+    // 每次槽位布局都遍历子树；类对象缓存后不再逐个子视图查类名。
+    static Class sideBarClass, searchClass;
+    if (!sideBarClass) sideBarClass = NSClassFromString(@"AWELeftSideBarEntranceView");
+    if (!searchClass) searchClass = NSClassFromString(@"AWEHPDiscoverFeedEntranceView");
     for (UIView *sub in view.subviews) {
-        if ([sub isKindOfClass:%c(AWELeftSideBarEntranceView)]) return DKTopBarEntranceSideBar;
-        if ([sub isKindOfClass:%c(AWEHPDiscoverFeedEntranceView)]) return DKTopBarEntranceSearch;
+        if (sideBarClass && [sub isKindOfClass:sideBarClass]) return DKTopBarEntranceSideBar;
+        if (searchClass && [sub isKindOfClass:searchClass]) return DKTopBarEntranceSearch;
         if (depth > 1) {
             DKTopBarEntranceKind kind = DKEntranceKindInView(sub, depth - 1);
             if (kind != DKTopBarEntranceNone) return kind;

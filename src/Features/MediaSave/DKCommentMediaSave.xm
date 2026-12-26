@@ -129,11 +129,13 @@ static void DKDismissCommentPanel(UIWindowScene *scene, dispatch_block_t then) {
         NSInteger index = inflow ? DKBigPageIndex([dict[@"images"] count], scene) : -1;
         items = DKSelectCommentItems(dict, index);
         source = !inflow ? @"评论长按·全部" : (index >= 0 ? [NSString stringWithFormat:@"评论大图页·第%ld张", (long)index + 1] : @"评论大图页·全部");
-    } else if (sticker && !hasMedia) {
+    }
+    // 以实际 items 非空为准：当前张/全部无可用 URL 时不接管，退回原生或表情保存。
+    if (!items.count && sticker) {
         DKMediaSaveItem *item = DKSelectCommentSticker(dict);
         if (item) { items = @[item]; source = @"评论长按·表情"; }
     }
-    if (!items) {
+    if (!items.count) {
         %orig;
         return;
     }

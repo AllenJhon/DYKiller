@@ -108,19 +108,25 @@ static void DKRestoreEntry(AWEDanmakuItemCommonView *owner) {
 
 // offset 与 span 使用当前控件的绘制坐标，三个控件沿条目横向位置取同一条色带。
 static void DKDrawPalette(NSArray<UIColor *> *palette, CGRect rect, CGFloat offset, CGFloat span) {
-    if (palette.count == 1) { [palette.firstObject setFill]; CGContextFillRect(UIGraphicsGetCurrentContext(), rect); return; }
+    CGContextRef context = UIGraphicsGetCurrentContext();
+    if (!context || palette.count == 0) return;
+    if (palette.count == 1) { [palette.firstObject setFill]; CGContextFillRect(context, rect); return; }
     NSMutableArray *colors = [NSMutableArray array];
     for (UIColor *color in palette) [colors addObject:(__bridge id)color.CGColor];
     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
     CGGradientRef gradient = CGGradientCreateWithColors(space, (__bridge CFArrayRef)colors, NULL);
-    CGContextDrawLinearGradient(UIGraphicsGetCurrentContext(), gradient, CGPointMake(-offset, 0), CGPointMake(span - offset, 0),
-                                kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation);
-    CGGradientRelease(gradient);
+    if (gradient) {
+        CGContextDrawLinearGradient(context, gradient, CGPointMake(-offset, 0), CGPointMake(span - offset, 0),
+                                    kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation);
+        CGGradientRelease(gradient);
+    }
     CGColorSpaceRelease(space);
 }
 
 static UIColor *DKSpanColor(NSArray<UIColor *> *palette, CGFloat offset, CGFloat width, CGFloat span, CGFloat scale) {
-    if (palette.count == 1) return palette.firstObject;
+    if (palette.count <= 1) return palette.firstObject;
+    if (!(scale > 0.0) || !isfinite(scale)) scale = 1.0;
+    if (!isfinite(width) || width < 1.0) width = 1.0;
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
     format.scale = scale;
     format.opaque = YES;
@@ -401,7 +407,11 @@ NSString *DKDanmakuColorStatus(void) {
         AWEDanmakuContentLabel *label = view.contentLabel;
         DKDanmakuLabelState *state = DKState(label);
         NSString *text = label.attributedText.string ?: label.text ?: @"";
-        if (text.length > 16) text = [[text substringToIndex:16] stringByAppendingString:@"…"];
+        if (text.length > 16) {
+            // 按组合字符边界截断，避免切断 emoji 的 surrogate pair。
+            NSUInteger cut = [text rangeOfComposedCharacterSequenceAtIndex:15].location;
+            text = [[text substringToIndex:cut] stringByAppendingString:@"…"];
+        }
         AWEDanmakuDiggNumView *digg = DKDigg(view);
         DKDanmakuImageState *imageState = objc_getAssociatedObject(digg.diggImageView, &kDKImageStateKey);
         [out appendFormat:@"  %@ window=%d alpha=%.3f 着色=%d 方案=%@ 原生描边=%.1f 文字=%@ 点赞=%@ 数字着色=%d 爱心着色=%d\n", NSStringFromClass(view.class),

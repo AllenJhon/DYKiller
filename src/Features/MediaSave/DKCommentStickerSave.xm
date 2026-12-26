@@ -67,6 +67,7 @@ static id DKCommentForCell(UICollectionViewCell *cell) {
 
 %new
 - (void)dk_saveCommentSticker:(id)sender {
+    if (!DKPrefBool(DKKeyMediaSaveCommentSticker)) return;
     DKMediaSaveHit(DKMediaSaveEntryStickerCell);
     id comment = DKCommentForCell(self);
     DKMediaSaveItem *item = comment ? DKSelectCommentSticker(DKResolveComment(comment)) : nil;

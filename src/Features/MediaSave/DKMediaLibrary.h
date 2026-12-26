@@ -16,8 +16,10 @@ void DKMediaLibrarySavePhotoData(NSData *data, NSString *uti, DKMediaLibraryDone
 void DKMediaLibrarySaveLivePhoto(NSURL *photo, NSURL *movie, DKMediaLibraryDone done);
 // 视频轨来自 video、音轨来自 audio（截到视频时长），passthrough 输出 MOV。
 void DKMediaComposeAudio(NSURL *video, NSURL *audio, NSURL *output, void (^done)(NSURL *result, NSString *error));
-// 在当前最上层页面弹出系统分享面板；dismissed 在面板关闭后回调。
-void DKMediaShareFile(NSURL *file, UIWindowScene *scene, dispatch_block_t dismissed);
+// 在当前最上层页面弹出系统分享面板；presented 在面板出现后回调，
+// completion 在关闭后回调实际 completed/error（取消或失败时 completed=NO）。
+void DKMediaShareFile(NSURL *file, UIWindowScene *scene, dispatch_block_t presented,
+                      void (^completion)(BOOL completed, NSString *error));
 UIWindow *DKMediaForegroundWindow(void);
 
 #ifdef __cplusplus

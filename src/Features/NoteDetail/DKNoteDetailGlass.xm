@@ -85,6 +85,7 @@ API_AVAILABLE(ios(26.0))
 static void DKNoteSyncBottomBar(DKChatGlassStore *store, UIView *bar, UIView *renderView, UIView *touchView) {
     NSMutableArray<UIView *> *icons = [NSMutableArray array];
     NSMutableArray<UIView *> *counts = [NSMutableArray array];
+    NSMutableArray<UIView *> *graphics = [NSMutableArray array];
     UIView *inputHost = nil;
     for (UIView *child in renderView.subviews) {
         if ([child isKindOfClass:gDKNoteInheritedClass]) {
@@ -92,28 +93,42 @@ static void DKNoteSyncBottomBar(DKChatGlassStore *store, UIView *bar, UIView *re
         } else if ([child isKindOfClass:gDKNoteDrawingClass]) {
             [counts addObject:child];
         } else if ([child isKindOfClass:gDKNoteGraphicsClass]) {
-            DKAdjustFade(child, 0.0, CGSizeZero);  // 白色底板与顶部分隔线
+            [graphics addObject:child];  // 白色底板与顶部分隔线，结构校验后再淡出
         } else if (child.subviews.firstObject && [child.subviews.firstObject isKindOfClass:gDKNoteInputClass]) {
             inputHost = child;
         }
     }
     DKNoteSetGlassHits(bar, nil);
-    if (!inputHost || icons.count == 0) return;
-
-    UIView *input = inputHost.subviews.firstObject;
-    [store clearBackingOfView:input];
+    // 图标按水平中心排序，不假设子视图顺序即左右顺序。
+    [icons sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+        CGFloat ax = CGRectGetMidX(DKAdjustLayoutFrame(a));
+        CGFloat bx = CGRectGetMidX(DKAdjustLayoutFrame(b));
+        return ax < bx ? NSOrderedAscending : (ax > bx ? NSOrderedDescending : NSOrderedSame);
+    }];
 
     CGPoint origin = [renderView convertPoint:CGPointZero toView:bar];
     CGFloat width = CGRectGetWidth(renderView.bounds);
-    CGRect inputFrame = DKAdjustLayoutFrame(inputHost);
+    CGRect inputFrame = inputHost ? DKAdjustLayoutFrame(inputHost) : CGRectZero;
     CGFloat top = CGRectGetMidY(inputFrame) - kDKNoteBottomHeight * 0.5;
-
     CGRect inputGlass = CGRectMake(kDKNoteEdge, top, CGRectGetMaxX(inputFrame) - kDKNoteEdge, kDKNoteBottomHeight);
-    UIVisualEffectView *inputGlassView = DKNotePlaceGlass(store, input, bar, inputGlass, origin);
-    if (inputGlassView) DKNoteSetGlassHits(bar, @[[DKNoteGlassHit hitWithRect:inputGlassView.frame target:input]]);
-
     CGRect capsule = CGRectMake(CGRectGetMaxX(inputGlass) + kDKNoteEdge, top,
                                 width - kDKNoteEdge - CGRectGetMaxX(inputGlass) - kDKNoteEdge, kDKNoteBottomHeight);
+    if (!inputHost || icons.count == 0
+        || CGRectGetWidth(inputGlass) <= 0 || CGRectGetWidth(capsule) <= 0) {
+        // 结构不完整或几何退化：清掉触摸区并恢复子视图，避免残留变换与淡出。
+        DKComposeSetTouchRegions(touchView, nil);
+        for (UIView *child in renderView.subviews) {
+            DKAdjustTransform(child, CGAffineTransformIdentity);
+            DKAdjustFade(child, 1.0, CGSizeZero);
+        }
+        return;
+    }
+    for (UIView *child in graphics) DKAdjustFade(child, 0.0, CGSizeZero);
+
+    UIView *input = inputHost.subviews.firstObject;
+    [store clearBackingOfView:input];
+    UIVisualEffectView *inputGlassView = DKNotePlaceGlass(store, input, bar, inputGlass, origin);
+    if (inputGlassView) DKNoteSetGlassHits(bar, @[[DKNoteGlassHit hitWithRect:inputGlassView.frame target:input]]);
     CGRect firstIcon = DKAdjustLayoutFrame(icons.firstObject);
     CGRect lastIcon = DKAdjustLayoutFrame(icons.lastObject);
     CGFloat shift = CGRectGetMidX(capsule) - (CGRectGetMinX(firstIcon) + CGRectGetMaxX(lastIcon)) * 0.5;

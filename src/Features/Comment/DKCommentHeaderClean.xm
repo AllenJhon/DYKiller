@@ -63,7 +63,15 @@ static id DKHeaderObject(id object, NSString *name) {
 }
 
 static BOOL DKHeaderIsKind(id object, NSString *name) {
-    Class cls = NSClassFromString(name);
+    static NSMutableDictionary<NSString *, Class> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionary]; });
+    Class cls;
+    @synchronized (cache) { cls = cache[name]; }
+    if (!cls) {
+        cls = NSClassFromString(name);
+        if (cls) @synchronized (cache) { cache[name] = cls; }
+    }
     return cls && [object isKindOfClass:cls];
 }
 

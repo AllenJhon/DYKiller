@@ -12,6 +12,8 @@
 #import <objc/runtime.h>
 
 static const void *kDKInteractionGlassKey = &kDKInteractionGlassKey;
+// 已挂玻璃的目标弱表：开关关闭时直接摘除全部，不必为找玻璃再全量递归识别。
+static NSHashTable<UIView *> *gDKInteractionGlassTargets = nil;
 static const void *kDKInteractionGlassStateKey = &kDKInteractionGlassStateKey;
 
 #pragma mark - 右侧栈识别（与 DKInteractionAppearance 同判据）
@@ -77,6 +79,7 @@ static CGRect DKGlassFrameForTarget(UIView *target, BOOL avatar) {
 }
 
 static void DKGlassRemoveFromTarget(UIView *target) {
+    [gDKInteractionGlassTargets removeObject:target];
     DKGlassFlexView *glass = objc_getAssociatedObject(target, kDKInteractionGlassKey);
     if (!glass) return;
     [glass removeFromSuperview];
@@ -85,11 +88,16 @@ static void DKGlassRemoveFromTarget(UIView *target) {
 
 static void DKGlassApplyToTarget(UIView *target, BOOL avatar, BOOL enabled) API_AVAILABLE(ios(26.0)) {
     if (!target) return;
-    if (!enabled || CGRectIsEmpty(target.bounds)) {
+    // bounds 太小（复用瞬间）时内缩 2pt 会产生负宽高/负圆角，直接摘除跳过。
+    if (!enabled || CGRectGetWidth(target.bounds) <= 4.0 || CGRectGetHeight(target.bounds) <= 4.0) {
         DKGlassRemoveFromTarget(target);
         return;
     }
 
+    if (!gDKInteractionGlassTargets) {
+        gDKInteractionGlassTargets = [NSHashTable weakObjectsHashTable];
+    }
+    [gDKInteractionGlassTargets addObject:target];
     DKGlassFlexView *glass = objc_getAssociatedObject(target, kDKInteractionGlassKey);
     BOOL fresh = glass == nil;
     if (fresh) {
@@ -129,9 +137,16 @@ static void DKGlassApplyToTarget(UIView *target, BOOL avatar, BOOL enabled) API_
 }
 
 void DKInteractionGlassApplyStack(AWEElementStackView *stack) {
-    if (!DKGlassIsRightStack(stack)) return;
     BOOL enabled = DKInteractionGlassEnabled();
-    if (enabled && !DKGlassOSAvailable()) enabled = NO;
+    if (!enabled) {
+        // 关闭时只摘已挂玻璃就返回，不做右侧识别/按钮收集递归（布局热路径）。
+        if (gDKInteractionGlassTargets.count == 0) return;
+        for (UIView *target in gDKInteractionGlassTargets.allObjects) {
+            DKGlassRemoveFromTarget(target);
+        }
+        return;
+    }
+    if (!DKGlassIsRightStack(stack)) return;
 
     NSMutableArray<UIView *> *buttons = [NSMutableArray array];
     DKGlassCollect(stack, @"AWEFeedVideoButton", buttons);

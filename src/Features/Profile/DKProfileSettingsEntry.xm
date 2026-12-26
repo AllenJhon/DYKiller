@@ -113,6 +113,8 @@ static BOOL DKEntryAtIndexPath(AWEProfileEAVajraViewHolder *holder, NSIndexPath 
 UIImage *DKProfileEntryGearImage(CGSize size) {
     static NSMutableDictionary<NSValue *, UIImage *> *images;
     if (!images) images = [NSMutableDictionary dictionary];
+    // 尺寸取整后作键并封顶条目，避免布局抖动产生无限缓存。
+    size = CGSizeMake(MAX(1.0, round(size.width)), MAX(1.0, round(size.height)));
     NSValue *key = [NSValue valueWithCGSize:size];
     UIImage *image = images[key];
     if (image) return image;
@@ -126,6 +128,8 @@ UIImage *DKProfileEntryGearImage(CGSize size) {
         gear = [UIImage systemImageNamed:@"gearshape" withConfiguration:config];
     }
     image = [gear imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    if (!image) return nil; // SVG 与 SF Symbol 都取不到时不写 nil 进字典（会崩溃）
+    if (images.count >= 16) [images removeAllObjects];
     images[key] = image;
     return image;
 }

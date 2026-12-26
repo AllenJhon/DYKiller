@@ -37,11 +37,25 @@ static NSArray<DKMediaSaveItem *> *DKFeedItems(id aweme, DKFeedSaveKind kind) {
 }
 
 // 先收起面板再开始保存；收起回调缺失时延时兜底，只执行一次。
+static BOOL DKFeedKindEnabled(DKFeedSaveKind kind) {
+    switch (kind) {
+        case DKFeedSaveMain: return DKPrefBool(DKKeyMediaSaveVideo);
+        case DKFeedSaveCurrent: return DKPrefBool(DKKeyMediaSaveCurrentImage);
+        case DKFeedSaveAll: return DKPrefBool(DKKeyMediaSaveAllImages);
+        case DKFeedSaveCover: return DKPrefBool(DKKeyMediaSaveCover);
+        case DKFeedSaveMusic: return DKPrefBool(DKKeyMediaSaveMusic);
+    }
+    return NO;
+}
+
 static void DKFeedRun(id aweme, DKFeedSaveKind kind, NSString *source, UIWindowScene *scene) {
+    // 动作时复查开关：面板打开后关掉开关，旧菜单项不再执行。
+    if (!DKFeedKindEnabled(kind)) return;
     __block BOOL started = NO;
     void (^run)(void) = ^{
         if (started) return;
         started = YES;
+        if (!DKFeedKindEnabled(kind)) return;
         DKMediaSaveRun(DKFeedItems(aweme, kind), source, scene);
     };
     Class managerClass = NSClassFromString(@"AWELongPressPanelManager");

@@ -69,6 +69,9 @@ void DKChatTopBlurSync(UIView *bar, UIScrollView *table, CGFloat bottom,
             blur.gradient.frame = blur.mask.bounds;
             blur.view.maskView = blur.mask;
         }
-        [parent insertSubview:blur.view aboveSubview:list];
+        if (blur.view.superview != parent) [parent insertSubview:blur.view aboveSubview:list];
+        else if ([parent.subviews indexOfObject:blur.view] < [parent.subviews indexOfObject:list]) {
+            [parent insertSubview:blur.view aboveSubview:list];
+        }
     }];
 }

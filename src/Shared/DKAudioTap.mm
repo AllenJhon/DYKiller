@@ -979,10 +979,29 @@ static OSStatus DKHookTapCreate(CFAllocatorRef allocator,
 }
 
 static void DKInstallRebindings(void) {
+    // 原函数指针由 fishhook 的 replaced 回填（实际被替换的 GOT 目标），
+    // 不再 dlsym 预解析：其他插件先 hook 时 dlsym 会拿到对方 hook 甚至成环，
+    // replaced 拿到的是调用点原本要跳的地址，链式调用语义正确。
     for (uint32_t i = 0; i < DKSymbolCount; i++) {
-        DKCoverage[i].original = dlsym(RTLD_DEFAULT, DKSymbolNames[i]);
+        DKCoverage[i].original = nullptr;
         DKCoverage[i].rebindResult = -1;
     }
+    struct dk_rebinding bindings[DKSymbolCount] = {
+        { DKSymbolNames[DKSymbolComponentNew], (void *)DKHookComponentNew, &DKCoverage[DKSymbolComponentNew].original },
+        { DKSymbolNames[DKSymbolComponentDispose], (void *)DKHookComponentDispose, &DKCoverage[DKSymbolComponentDispose].original },
+        { DKSymbolNames[DKSymbolUnitInitialize], (void *)DKHookUnitInitialize, &DKCoverage[DKSymbolUnitInitialize].original },
+        { DKSymbolNames[DKSymbolOutputStart], (void *)DKHookOutputStart, &DKCoverage[DKSymbolOutputStart].original },
+        { DKSymbolNames[DKSymbolOutputStop], (void *)DKHookOutputStop, &DKCoverage[DKSymbolOutputStop].original },
+        { DKSymbolNames[DKSymbolQueueNewOutput], (void *)DKHookQueueNewOutput, &DKCoverage[DKSymbolQueueNewOutput].original },
+        { DKSymbolNames[DKSymbolQueueNewOutputDispatch], (void *)DKHookQueueNewOutputDispatch, &DKCoverage[DKSymbolQueueNewOutputDispatch].original },
+        { DKSymbolNames[DKSymbolQueueStart], (void *)DKHookQueueStart, &DKCoverage[DKSymbolQueueStart].original },
+        { DKSymbolNames[DKSymbolQueueStop], (void *)DKHookQueueStop, &DKCoverage[DKSymbolQueueStop].original },
+        { DKSymbolNames[DKSymbolQueueDispose], (void *)DKHookQueueDispose, &DKCoverage[DKSymbolQueueDispose].original },
+        { DKSymbolNames[DKSymbolQueueEnqueue], (void *)DKHookQueueEnqueue, &DKCoverage[DKSymbolQueueEnqueue].original },
+        { DKSymbolNames[DKSymbolTapCreate], (void *)DKHookTapCreate, &DKCoverage[DKSymbolTapCreate].original },
+    };
+    int result = dk_rebind_symbols(bindings, DKSymbolCount);
+    for (uint32_t i = 0; i < DKSymbolCount; i++) DKCoverage[i].rebindResult = result;
 #define DK_RESOLVE(VAR, INDEX) VAR = reinterpret_cast<decltype(VAR)>(DKCoverage[INDEX].original)
     DK_RESOLVE(DKOrigComponentNew, DKSymbolComponentNew);
     DK_RESOLVE(DKOrigComponentDispose, DKSymbolComponentDispose);
@@ -997,23 +1016,6 @@ static void DKInstallRebindings(void) {
     DK_RESOLVE(DKOrigQueueEnqueue, DKSymbolQueueEnqueue);
     DK_RESOLVE(DKOrigTapCreate, DKSymbolTapCreate);
 #undef DK_RESOLVE
-
-    struct dk_rebinding bindings[DKSymbolCount] = {
-        { DKSymbolNames[DKSymbolComponentNew], (void *)DKHookComponentNew, nullptr },
-        { DKSymbolNames[DKSymbolComponentDispose], (void *)DKHookComponentDispose, nullptr },
-        { DKSymbolNames[DKSymbolUnitInitialize], (void *)DKHookUnitInitialize, nullptr },
-        { DKSymbolNames[DKSymbolOutputStart], (void *)DKHookOutputStart, nullptr },
-        { DKSymbolNames[DKSymbolOutputStop], (void *)DKHookOutputStop, nullptr },
-        { DKSymbolNames[DKSymbolQueueNewOutput], (void *)DKHookQueueNewOutput, nullptr },
-        { DKSymbolNames[DKSymbolQueueNewOutputDispatch], (void *)DKHookQueueNewOutputDispatch, nullptr },
-        { DKSymbolNames[DKSymbolQueueStart], (void *)DKHookQueueStart, nullptr },
-        { DKSymbolNames[DKSymbolQueueStop], (void *)DKHookQueueStop, nullptr },
-        { DKSymbolNames[DKSymbolQueueDispose], (void *)DKHookQueueDispose, nullptr },
-        { DKSymbolNames[DKSymbolQueueEnqueue], (void *)DKHookQueueEnqueue, nullptr },
-        { DKSymbolNames[DKSymbolTapCreate], (void *)DKHookTapCreate, nullptr },
-    };
-    int result = dk_rebind_symbols(bindings, DKSymbolCount);
-    for (uint32_t i = 0; i < DKSymbolCount; i++) DKCoverage[i].rebindResult = result;
 }
 
 } // namespace

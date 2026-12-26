@@ -24,7 +24,16 @@ static char kDKChatLayoutKey;
 @end
 
 BOOL DKChatInputIsKind(id object, NSString *className) {
-    Class cls = NSClassFromString(className);
+    // responder 链与组件循环里频繁调用，缓存已加载的类；未加载不缓存，模块懒加载后仍能命中。
+    static NSMutableDictionary<NSString *, Class> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionary]; });
+    Class cls;
+    @synchronized (cache) { cls = cache[className]; }
+    if (!cls) {
+        cls = NSClassFromString(className);
+        if (cls) @synchronized (cache) { cache[className] = cls; }
+    }
     return cls && [object isKindOfClass:cls];
 }
 

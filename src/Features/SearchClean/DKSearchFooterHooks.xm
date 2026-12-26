@@ -41,7 +41,12 @@ static void DKSearchApplyFooter(LynxUI *ui) {
                   DKSearchRemoveFooter();
     NSNumber *original = objc_getAssociatedObject(view, &kDKSearchFooterOriginalHidden);
     if (remove) {
-        if (!original) objc_setAssociatedObject(view, &kDKSearchFooterOriginalHidden, @(view.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!original) {
+            objc_setAssociatedObject(view, &kDKSearchFooterOriginalHidden, @(view.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        } else if (!view.hidden) {
+            // 宿主在移除期间重新显示：以最新请求为恢复基线。
+            objc_setAssociatedObject(view, &kDKSearchFooterOriginalHidden, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         view.hidden = YES;
     } else if (original) {
         if (view.hidden) view.hidden = original.boolValue;
@@ -49,6 +54,7 @@ static void DKSearchApplyFooter(LynxUI *ui) {
     }
 }
 
+%group DKSearchFooterHooks
 %hook LynxUI
 - (void)setAccessibilityLabel:(NSString *)label requestReset:(BOOL)reset {
     %orig;
@@ -66,3 +72,17 @@ static void DKSearchApplyFooter(LynxUI *ui) {
     return %orig;
 }
 %end
+%end
+
+// LynxUI 可能随 Lynx 框架迟到加载；由 DKSearchRuntime 在新映像出现时重试。
+void DKSearchInstallFooterHooks(void) {
+    static BOOL installed;
+    if (installed) return;
+    Class cls = NSClassFromString(@"LynxUI");
+    if (class_getInstanceMethod(cls, @selector(setAccessibilityLabel:requestReset:))
+        && class_getInstanceMethod(cls, @selector(propsDidUpdate))
+        && class_getInstanceMethod(cls, @selector(shouldHitTest:withEvent:))) {
+        %init(DKSearchFooterHooks);
+        installed = YES;
+    }
+}

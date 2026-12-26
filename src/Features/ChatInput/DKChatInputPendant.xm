@@ -23,11 +23,14 @@ static CGFloat DKChatPendantCenterX(AWEIMStreakPendantView *pendant) {
 static CGRect DKChatPendantFrame(UIView *container, CGRect native) {
     AWEIMStreakPendantView *pendant = (id)container.superview;
     if (!DKChatInputIsKind(pendant, @"AWEIMStreakPendantView")) return native;
-    objc_setAssociatedObject(container, &kDKChatPendantNativeFrameKey, [NSValue valueWithCGRect:native],
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSValue *stored = objc_getAssociatedObject(container, &kDKChatPendantNativeFrameKey);
+    if (!stored || !CGRectEqualToRect(stored.CGRectValue, native)) {
+        objc_setAssociatedObject(container, &kDKChatPendantNativeFrameKey, [NSValue valueWithCGRect:native],
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     [gDKChatPendantContainers addObject:container];
     CGFloat centerX = DKChatPendantCenterX(pendant);
-    if (isnan(centerX)) return native;
+    if (!isfinite(centerX)) return native;
     native.origin.x = centerX - CGRectGetWidth(native) * 0.5;
     return native;
 }

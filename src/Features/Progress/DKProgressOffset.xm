@@ -25,11 +25,14 @@ static NSHashTable<UIView *> *gDKStoryIndicators;
 static BOOL DKProgressOffsetStoredBase(NSString *key, CGFloat *out) {
     id value = [NSUserDefaults.standardUserDefaults objectForKey:key];
     if (![value isKindOfClass:NSNumber.class]) return NO;
-    if (out) *out = [value doubleValue];
+    double stored = [value doubleValue];
+    if (!isfinite(stored)) return NO;
+    if (out) *out = stored;
     return YES;
 }
 
 static void DKProgressOffsetStoreBase(NSString *key, CGFloat base) {
+    if (!isfinite(base)) return;
     CGFloat stored = 0;
     if (DKProgressOffsetStoredBase(key, &stored) && fabs(stored - base) < 0.01) return;
     [NSUserDefaults.standardUserDefaults setDouble:base forKey:key];
@@ -239,7 +242,12 @@ NSString *DKProgressOffsetStatus(void) {
     // 在布局策略这一处施加：拖动区与时长读数都读它的结果，随之自动跟随；施加量记到 edc 供测量时扣回。
     CGFloat offset = DKAdjustValue(DKKeyProgressOffset) - DKTabBarCollapseSinkAmount();
     AWEArchEventDataController *edc = [self respondsToSelector:@selector(edc)] ? [self edc] : nil;
-    if (edc) objc_setAssociatedObject(edc, DKProgressOffsetAppliedKey, @(offset), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (edc) {
+        NSNumber *applied = objc_getAssociatedObject(edc, DKProgressOffsetAppliedKey);
+        if (!applied || fabs(applied.doubleValue - offset) > 0.001) {
+            objc_setAssociatedObject(edc, DKProgressOffsetAppliedKey, @(offset), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
     return %orig + offset;
 }
 

@@ -20,7 +20,8 @@ void DKListenGlassSetUnclipped(UIView *view, BOOL unclipped) {
         if (!native) objc_setAssociatedObject(view, &kDKListenClipsKey, @(view.clipsToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (view.clipsToBounds) view.clipsToBounds = NO;
     } else if (native) {
-        view.clipsToBounds = native.boolValue;
+        // 宿主在接管期间重新打开裁剪时保留宿主值，只在仍为清除态时写回基线。
+        if (!view.clipsToBounds) view.clipsToBounds = native.boolValue;
         objc_setAssociatedObject(view, &kDKListenClipsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
@@ -45,7 +46,7 @@ static CGAffineTransform DKListenBackTransform(UIButton *back, CGPoint center) {
 
 API_AVAILABLE(ios(26.0))
 static void DKListenNavRestore(UIView *host, UIButton *back, UIView *title) {
-    if (![DKChatGlassStore storeForOwner:host create:NO]) return;
+    // 玻璃 store 可能已被别处移除；命中层与变换仍须清理，不能提前返回。
     [DKChatGlassStore removeStoreForOwner:host];
     [DKListenHitLayer removeFromHost:host];
     DKAdjustTransform(back, CGAffineTransformIdentity);
@@ -79,7 +80,7 @@ void DKListenGlassSyncNav(UIView *host, UIButton *back, UIView *title, CGFloat t
         [layer addRegionForGlass:glass targets:@[ back ]];
         DKAdjustTransform(back, DKListenBackTransform(back, CGPointMake(CGRectGetMidX(backGlass), CGRectGetMidY(backGlass))));
 
-        if (title && !title.hidden) {
+        if (title && !title.hidden && title.superview == host) {
             // 标题连同右侧箭头在胶囊内居中，胶囊在页面上居中。
             CGRect titleFrame = DKAdjustLayoutFrame(title);
             CGFloat contentWidth = CGRectGetWidth(titleFrame) + titleExtra;

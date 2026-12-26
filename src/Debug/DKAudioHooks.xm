@@ -10,6 +10,14 @@
 #import <math.h>
 #import <objc/runtime.h>
 
+// 事件表满后 details 传 nil 只登记对象：资产描述/会话快照的构造是 hook 里
+// 最贵的部分，setRate/setVolume 高频调用时不该为注定被丢弃的事件白跑。
+// name/object 在宏里求值两次，调用点传的都是字面量/self/局部变量，无副作用。
+#define DK_RECORD_DETAILS(name, object, ...) do { \
+    if (DKAudioProbeShouldRecordDetails()) DKAudioProbeRecordObjectDetails((name), (object), __VA_ARGS__); \
+    else DKAudioProbeRecordObjectDetails((name), (object), nil); \
+} while (0)
+
 static NSDictionary *DKAudioHookError(NSError **outError) {
     NSError *error = outError ? *outError : nil;
     return error ? @{ @"domain": error.domain ?: @"", @"code": @(error.code) } : @{};
@@ -21,7 +29,7 @@ static void DKRecordSessionChange(NSString *name,
                                   NSError **outError,
                                   NSDictionary *parameters) {
     if (!DKAudioProbeIsEnabled()) return;
-    DKAudioProbeRecordObjectDetails(name, session, @{
+    DK_RECORD_DETAILS(name, session, @{
         @"result": @(result),
         @"error": DKAudioHookError(outError),
         @"parameters": parameters ?: @{},
@@ -52,8 +60,15 @@ static NSDictionary *DKAssetDescription(AVPlayerItem *item) {
         info[@"pathExtension"] = url.pathExtension ?: @"";
         info[@"isFileURL"] = @(url.isFileURL);
     }
-    info[@"audioTracks"] = @([asset tracksWithMediaType:AVMediaTypeAudio].count);
-    info[@"videoTracks"] = @([asset tracksWithMediaType:AVMediaTypeVideo].count);
+    // tracks 未加载时 tracksWithMediaType 会同步阻塞加载，hook 里不能等：
+    // 未就绪记 -1，与「就绪且 0 条」区分开。
+    if ([asset statusOfValueForKey:@"tracks" error:nil] == AVKeyValueStatusLoaded) {
+        info[@"audioTracks"] = @([asset tracksWithMediaType:AVMediaTypeAudio].count);
+        info[@"videoTracks"] = @([asset tracksWithMediaType:AVMediaTypeVideo].count);
+    } else {
+        info[@"audioTracks"] = @(-1);
+        info[@"videoTracks"] = @(-1);
+    }
     info[@"hasAudioMix"] = @(item.audioMix != nil);
     return info;
 }
@@ -161,7 +176,7 @@ NSArray<NSDictionary *> *DKAudioHooksCoverageJSON(void) {
 - (instancetype)init {
     id engine = %orig;
     if (engine && DKAudioProbeIsEnabled()) {
-        DKAudioProbeRecordObjectDetails(@"AVAudioEngine.init", engine, @{});
+        DK_RECORD_DETAILS(@"AVAudioEngine.init", engine, @{});
     }
     return engine;
 }
@@ -169,7 +184,7 @@ NSArray<NSDictionary *> *DKAudioHooksCoverageJSON(void) {
 - (BOOL)startAndReturnError:(NSError **)outError {
     BOOL result = %orig;
     if (DKAudioProbeIsEnabled()) {
-        DKAudioProbeRecordObjectDetails(@"AVAudioEngine.start", self, @{
+        DK_RECORD_DETAILS(@"AVAudioEngine.start", self, @{
             @"result": @(result), @"error": DKAudioHookError(outError), @"running": @(self.running),
         });
     }
@@ -179,7 +194,7 @@ NSArray<NSDictionary *> *DKAudioHooksCoverageJSON(void) {
 - (void)stop {
     %orig;
     if (DKAudioProbeIsEnabled()) {
-        DKAudioProbeRecordObjectDetails(@"AVAudioEngine.stop", self, @{ @"running": @(self.running) });
+        DK_RECORD_DETAILS(@"AVAudioEngine.stop", self, @{ @"running": @(self.running) });
     }
 }
 
@@ -191,14 +206,14 @@ NSArray<NSDictionary *> *DKAudioHooksCoverageJSON(void) {
 // 从构造入手不依赖它调用哪个 setter。
 - (instancetype)init {
     id player = %orig;
-    if (player && DKAudioProbeIsEnabled()) DKAudioProbeRecordObjectDetails(@"AVPlayer.init", player, @{});
+    if (player && DKAudioProbeIsEnabled()) DK_RECORD_DETAILS(@"AVPlayer.init", player, @{});
     return player;
 }
 
 - (instancetype)initWithURL:(NSURL *)url {
     id player = %orig;
     if (player && DKAudioProbeIsEnabled()) {
-        DKAudioProbeRecordObjectDetails(@"AVPlayer.initWithURL", player, @{
+        DK_RECORD_DETAILS(@"AVPlayer.initWithURL", player, @{
             @"scheme": url.scheme ?: @"", @"pathExtension": url.pathExtension ?: @"",
         });
     }
@@ -208,7 +223,7 @@ NSArray<NSDictionary *> *DKAudioHooksCoverageJSON(void) {
 - (instancetype)initWithPlayerItem:(AVPlayerItem *)item {
     id player = %orig;
     if (player && DKAudioProbeIsEnabled()) {
-        DKAudioProbeRecordObjectDetails(@"AVPlayer.initWithPlayerItem", player,
+        DK_RECORD_DETAILS(@"AVPlayer.initWithPlayerItem", player,
                                         @{ @"asset": DKAssetDescription(item) });
     }
     return player;
@@ -216,49 +231,57 @@ NSArray<NSDictionary *> *DKAudioHooksCoverageJSON(void) {
 
 - (void)play {
     %orig;
-    if (DKAudioProbeIsEnabled()) DKAudioProbeRecordObjectDetails(@"AVPlayer.play", self, DKPlayerState(self));
+    if (DKAudioProbeIsEnabled()) DK_RECORD_DETAILS(@"AVPlayer.play", self, DKPlayerState(self));
 }
 
 - (void)pause {
     %orig;
-    if (DKAudioProbeIsEnabled()) DKAudioProbeRecordObjectDetails(@"AVPlayer.pause", self, DKPlayerState(self));
+    if (DKAudioProbeIsEnabled()) DK_RECORD_DETAILS(@"AVPlayer.pause", self, DKPlayerState(self));
 }
 
 - (void)setVolume:(float)volume {
     %orig;
-    if (DKAudioProbeIsEnabled()) {
+    if (DKAudioProbeShouldRecordDetails()) {
         NSMutableDictionary *details = [DKPlayerState(self) mutableCopy];
         details[@"requestedVolume"] = @(volume);
         DKAudioProbeRecordObjectDetails(@"AVPlayer.setVolume", self, details);
+    } else if (DKAudioProbeIsEnabled()) {
+        DKAudioProbeRecordObjectDetails(@"AVPlayer.setVolume", self, nil);
     }
 }
 
 - (void)setMuted:(BOOL)muted {
     %orig;
-    if (DKAudioProbeIsEnabled()) {
+    if (DKAudioProbeShouldRecordDetails()) {
         NSMutableDictionary *details = [DKPlayerState(self) mutableCopy];
         details[@"requestedMuted"] = @(muted);
         DKAudioProbeRecordObjectDetails(@"AVPlayer.setMuted", self, details);
+    } else if (DKAudioProbeIsEnabled()) {
+        DKAudioProbeRecordObjectDetails(@"AVPlayer.setMuted", self, nil);
     }
 }
 
 // 播放可能只写 rate 而不调 play，故 rate 也必须登记。
 - (void)setRate:(float)rate {
     %orig;
-    if (DKAudioProbeIsEnabled()) {
+    if (DKAudioProbeShouldRecordDetails()) {
         NSMutableDictionary *details = [DKPlayerState(self) mutableCopy];
         details[@"requestedRate"] = @(rate);
         details[@"asset"] = DKAssetDescription(self.currentItem);
         DKAudioProbeRecordObjectDetails(@"AVPlayer.setRate", self, details);
+    } else if (DKAudioProbeIsEnabled()) {
+        DKAudioProbeRecordObjectDetails(@"AVPlayer.setRate", self, nil);
     }
 }
 
 - (void)replaceCurrentItemWithPlayerItem:(AVPlayerItem *)item {
     %orig;
-    if (DKAudioProbeIsEnabled()) {
+    if (DKAudioProbeShouldRecordDetails()) {
         NSMutableDictionary *details = [DKPlayerState(self) mutableCopy];
         details[@"asset"] = DKAssetDescription(item);
         DKAudioProbeRecordObjectDetails(@"AVPlayer.replaceCurrentItem", self, details);
+    } else if (DKAudioProbeIsEnabled()) {
+        DKAudioProbeRecordObjectDetails(@"AVPlayer.replaceCurrentItem", self, nil);
     }
 }
 
@@ -271,7 +294,7 @@ NSArray<NSDictionary *> *DKAudioHooksCoverageJSON(void) {
 - (void)setAudioMix:(AVAudioMix *)audioMix {
     %orig;
     if (DKAudioProbeIsEnabled()) {
-        DKAudioProbeRecordObjectDetails(@"AVPlayerItem.setAudioMix", self, @{
+        DK_RECORD_DETAILS(@"AVPlayerItem.setAudioMix", self, @{
             @"asset": DKAssetDescription(self),
             @"inputParameterCount": @(audioMix.inputParameters.count),
             @"cleared": @(audioMix == nil),
@@ -287,7 +310,7 @@ NSArray<NSDictionary *> *DKAudioHooksCoverageJSON(void) {
 - (instancetype)initWithItems:(NSArray<AVPlayerItem *> *)items {
     id player = %orig;
     if (player && DKAudioProbeIsEnabled()) {
-        DKAudioProbeRecordObjectDetails(@"AVQueuePlayer.initWithItems", player,
+        DK_RECORD_DETAILS(@"AVQueuePlayer.initWithItems", player,
                                         @{ @"itemCount": @(items.count) });
     }
     return player;
@@ -302,7 +325,7 @@ NSArray<NSDictionary *> *DKAudioHooksCoverageJSON(void) {
 - (instancetype)initWithContentsOfURL:(NSURL *)url error:(NSError **)outError {
     id player = %orig;
     if (player && DKAudioProbeIsEnabled()) {
-        DKAudioProbeRecordObjectDetails(@"AVAudioPlayer.initWithContentsOfURL", player,
+        DK_RECORD_DETAILS(@"AVAudioPlayer.initWithContentsOfURL", player,
                                         DKAudioPlayerState(player));
     }
     return player;
@@ -310,31 +333,37 @@ NSArray<NSDictionary *> *DKAudioHooksCoverageJSON(void) {
 
 - (instancetype)initWithData:(NSData *)data error:(NSError **)outError {
     id player = %orig;
-    if (player && DKAudioProbeIsEnabled()) {
+    if (player && DKAudioProbeShouldRecordDetails()) {
         NSMutableDictionary *details = [DKAudioPlayerState(player) mutableCopy];
         details[@"dataLength"] = @(data.length);
         DKAudioProbeRecordObjectDetails(@"AVAudioPlayer.initWithData", player, details);
+    } else if (player && DKAudioProbeIsEnabled()) {
+        DKAudioProbeRecordObjectDetails(@"AVAudioPlayer.initWithData", player, nil);
     }
     return player;
 }
 
 - (BOOL)play {
     BOOL result = %orig;
-    if (DKAudioProbeIsEnabled()) {
+    if (DKAudioProbeShouldRecordDetails()) {
         NSMutableDictionary *details = [DKAudioPlayerState(self) mutableCopy];
         details[@"result"] = @(result);
         DKAudioProbeRecordObjectDetails(@"AVAudioPlayer.play", self, details);
+    } else if (DKAudioProbeIsEnabled()) {
+        DKAudioProbeRecordObjectDetails(@"AVAudioPlayer.play", self, nil);
     }
     return result;
 }
 
 - (BOOL)playAtTime:(NSTimeInterval)time {
     BOOL result = %orig;
-    if (DKAudioProbeIsEnabled()) {
+    if (DKAudioProbeShouldRecordDetails()) {
         NSMutableDictionary *details = [DKAudioPlayerState(self) mutableCopy];
         details[@"result"] = @(result);
         details[@"requestedTime"] = @(time);
         DKAudioProbeRecordObjectDetails(@"AVAudioPlayer.playAtTime", self, details);
+    } else if (DKAudioProbeIsEnabled()) {
+        DKAudioProbeRecordObjectDetails(@"AVAudioPlayer.playAtTime", self, nil);
     }
     return result;
 }
@@ -342,23 +371,25 @@ NSArray<NSDictionary *> *DKAudioHooksCoverageJSON(void) {
 - (void)pause {
     %orig;
     if (DKAudioProbeIsEnabled()) {
-        DKAudioProbeRecordObjectDetails(@"AVAudioPlayer.pause", self, DKAudioPlayerState(self));
+        DK_RECORD_DETAILS(@"AVAudioPlayer.pause", self, DKAudioPlayerState(self));
     }
 }
 
 - (void)stop {
     %orig;
     if (DKAudioProbeIsEnabled()) {
-        DKAudioProbeRecordObjectDetails(@"AVAudioPlayer.stop", self, DKAudioPlayerState(self));
+        DK_RECORD_DETAILS(@"AVAudioPlayer.stop", self, DKAudioPlayerState(self));
     }
 }
 
 - (void)setVolume:(float)volume {
     %orig;
-    if (DKAudioProbeIsEnabled()) {
+    if (DKAudioProbeShouldRecordDetails()) {
         NSMutableDictionary *details = [DKAudioPlayerState(self) mutableCopy];
         details[@"requestedVolume"] = @(volume);
         DKAudioProbeRecordObjectDetails(@"AVAudioPlayer.setVolume", self, details);
+    } else if (DKAudioProbeIsEnabled()) {
+        DKAudioProbeRecordObjectDetails(@"AVAudioPlayer.setVolume", self, nil);
     }
 }
 

@@ -27,7 +27,16 @@ static NSString *const kDKCommentShareItemID = @"share";
 @end
 
 static Class DKCommentClass(NSString *name) {
-    return name.length ? NSClassFromString(name) : Nil;
+    if (!name.length) return Nil;
+    // 基类钩子每次调用都会查 Swift 类名；缓存已找到的类，查不到不缓存以便重试。
+    static NSMutableDictionary<NSString *, Class> *cache;
+    if (!cache) cache = [NSMutableDictionary dictionary];
+    Class cls = cache[name];
+    if (!cls) {
+        cls = NSClassFromString(name);
+        if (cls) cache[name] = cls;
+    }
+    return cls;
 }
 
 static NSString *DKCommentMenuItemID(id element) {

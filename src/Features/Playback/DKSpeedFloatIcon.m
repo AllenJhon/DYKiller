@@ -62,11 +62,13 @@ static UIImage *DKIconDecode(NSData *data) {
     UIImage *image = nil;
     if (count > 1) {
         // 动图按最短帧间隔把每帧重复若干次，近似保留不等长的帧时长。
+        // 存储文件虽经 normalize 限帧，仍按上限截断并用缩略图帧解码，避免大图全尺寸驻留。
+        size_t frameCount = MIN(count, (size_t)600);
         double unit = INFINITY, total = 0;
-        for (size_t index = 0; index < count; index++) unit = MIN(unit, DKIconFrameDelay(source, index));
+        for (size_t index = 0; index < frameCount; index++) unit = MIN(unit, DKIconFrameDelay(source, index));
         NSMutableArray<UIImage *> *frames = [NSMutableArray array];
-        for (size_t index = 0; index < count; index++) {
-            CGImageRef frame = CGImageSourceCreateImageAtIndex(source, index, NULL);
+        for (size_t index = 0; index < frameCount && frames.count < 600; index++) {
+            CGImageRef frame = DKIconCreateFrame(source, index);
             if (!frame) continue;
             UIImage *still = [UIImage imageWithCGImage:frame scale:UIScreen.mainScreen.scale orientation:UIImageOrientationUp];
             CGImageRelease(frame);
@@ -172,7 +174,8 @@ static void DKIconShowError(UIViewController *presenter, NSString *message) {
     BOOL access = [url startAccessingSecurityScopedResource];
     NSNumber *length = nil;
     [url getResourceValue:&length forKey:NSURLFileSizeKey error:NULL];
-    NSData *data = url && length.unsignedLongLongValue <= kDKIconSourceMaxBytes
+    // length 读取失败时为 nil，unsignedLongLongValue 为 0 会绕过大小上限，必须显式判 nil。
+    NSData *data = url && length && length.unsignedLongLongValue <= kDKIconSourceMaxBytes
         ? [NSData dataWithContentsOfURL:url options:0 error:NULL] : nil;
     if (access) [url stopAccessingSecurityScopedResource];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{

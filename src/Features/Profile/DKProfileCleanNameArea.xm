@@ -54,10 +54,18 @@ static BOOL DKProfileArrowMine(AWEProfileHeaderNameLabelContainerView *container
 }
 
 static NSArray<UIView *> *DKProfileArrowViews(AWEProfileHeaderNameLabelContainerView *container) {
+    // 每次布局都会走这里；选择器只解析一次，取值走消息发送而非 KVC。
+    static SEL getters[3];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        getters[0] = NSSelectorFromString(@"switchAccountButton");
+        getters[1] = NSSelectorFromString(@"noticeUnreadDotView");
+        getters[2] = NSSelectorFromString(@"multiAccountNoticeUnreadDotView");
+    });
     NSMutableArray<UIView *> *views = [NSMutableArray arrayWithCapacity:3];
-    for (NSString *name in @[ @"switchAccountButton", @"noticeUnreadDotView", @"multiAccountNoticeUnreadDotView" ]) {
-        SEL getter = NSSelectorFromString(name);
-        id view = [container respondsToSelector:getter] ? [container valueForKey:name] : nil;
+    for (NSUInteger i = 0; i < 3; i++) {
+        id view = [container respondsToSelector:getters[i]]
+            ? ((id (*)(id, SEL))[container methodForSelector:getters[i]])(container, getters[i]) : nil;
         if ([view isKindOfClass:UIView.class]) [views addObject:view];
     }
     return views;
@@ -90,6 +98,9 @@ static UIView *DKProfileCapsuleView(AWEProfileHeaderGenericOperationComponent *c
 
 // 只给当前挂载着的胶囊容器挂 mask；不再是挂载视图的（可能已被组件复用到别处）摘掉 mask。
 static void DKProfileCapsuleApplyAll(void) {
+    // 非隐藏档且没有已淡出的胶囊时无事可做，避免每次昵称区布局都全量扫描。
+    if (DKPrefDisplayMode(DKKeyProfileCapsuleMode) != DKDisplayModeHide
+        && gDKProfileCapsuleFadedViews.count == 0) return;
     NSHashTable<UIView *> *targets = [NSHashTable weakObjectsHashTable];
     if (DKPrefDisplayMode(DKKeyProfileCapsuleMode) == DKDisplayModeHide) {
         for (AWEProfileHeaderGenericOperationComponent *component in gDKProfileCapsuleComponents.allObjects) {
@@ -208,9 +219,16 @@ NSString *DKProfileCleanNameAreaStatus(void) {
     DKDisplayMode mode = mine ? DKPrefDisplayMode(DKKeyProfileCapsuleMode) : DKDisplayModeShow;
     if (mode == DKDisplayModeRemove) return nil;
     id node = %orig;
-    // 本次构建后紧接着 mount，下一轮主队列时 renderedView 已就位。
+    // 本次构建后紧接着 mount，下一轮主队列时 renderedView 已就位；合并重复调度。
     if (mode == DKDisplayModeHide || gDKProfileCapsuleFadedViews.count) {
-        dispatch_async(dispatch_get_main_queue(), ^{ DKProfileCapsuleApplyAll(); });
+        static BOOL pending;
+        if (!pending) {
+            pending = YES;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                pending = NO;
+                DKProfileCapsuleApplyAll();
+            });
+        }
     }
     return node;
 }

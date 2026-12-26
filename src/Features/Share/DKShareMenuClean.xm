@@ -15,7 +15,10 @@ static char kDKShareMenuWorkContextKey;
 }
 
 - (void)setDataSource:(NSArray *)dataSource {
-    if ([objc_getAssociatedObject(self, &kDKShareMenuWorkContextKey) boolValue]) {
+    NSNumber *work = objc_getAssociatedObject(self, &kDKShareMenuWorkContextKey);
+    // 上下文只对应紧随其后的一次装入，用后即清，避免复用时误过滤其它面板。
+    objc_setAssociatedObject(self, &kDKShareMenuWorkContextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (work.boolValue) {
         dataSource = DKShareMenuFilter(dataSource);
     }
     %orig(dataSource);

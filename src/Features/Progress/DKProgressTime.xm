@@ -3,6 +3,7 @@
 #import "DKProgressTime.h"
 #import "DKProgressPadTime.h"
 #import <objc/runtime.h>
+#import <math.h>
 #import "DouyinHeaders.h"
 #import "DKInfoAppearance.h"
 #import "DKInteractionAppearance.h"
@@ -129,10 +130,17 @@ static AWEArchEventDataController *DKProgressTimeEDCOf(AWEDProgressCoreContainer
     return [core respondsToSelector:@selector(edc)] ? [core edc] : nil;
 }
 
+// 秒数统一钳制：NaN/负数/极大值直接转 NSInteger 是未定义行为。
+static NSInteger DKProgressTimeSeconds(double seconds) {
+    if (!isfinite(seconds) || seconds <= 0) return 0;
+    return (NSInteger)floor(MIN(seconds, 7.0 * 86400.0));
+}
+
 // 作品时长（ms）向下取整到秒，缺失时回退播放器总长。
 static NSInteger DKProgressTimeTotal(AWEDProgressCoreContainer *core, double playerDuration) {
     double milliseconds = [core videoDuration];
-    return (NSInteger)floor(milliseconds > 0 ? milliseconds / 1000.0 : playerDuration);
+    return DKProgressTimeSeconds(isfinite(milliseconds) && milliseconds > 0
+                                 ? milliseconds / 1000.0 : playerDuration);
 }
 
 // 从 edc 共享数据取当前作品总长，缺失时回退已知总长。
@@ -142,7 +150,7 @@ static NSInteger DKProgressTimeTotalOfEDC(AWEArchEventDataController *edc) {
         && [edc respondsToSelector:@selector(sharedDataOfID:)]) {
         id duration = [edc sharedDataOfID:[dataIDs progressStatusVideoDuration]];
         double milliseconds = [duration respondsToSelector:@selector(doubleValue)] ? [duration doubleValue] : 0;
-        if (milliseconds > 0) return (NSInteger)floor(milliseconds / 1000.0);
+        if (isfinite(milliseconds) && milliseconds > 0) return DKProgressTimeSeconds(milliseconds / 1000.0);
     }
     return [objc_getAssociatedObject(edc, DKProgressTimeKnownTotalKey) integerValue];
 }
@@ -152,7 +160,10 @@ static CGFloat DKProgressTimeMarginInset(AWEArchEventDataController *edc) {
     if (!edc) return 0;
     CGFloat inset = DKProgressTimeCurrentStyle() == DKProgressTimeStyleInline
         ? DKProgressTimeInlineInset(DKProgressTimeTotalOfEDC(edc)) : 0;
-    objc_setAssociatedObject(edc, DKProgressTimeAppliedInsetKey, @(inset), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSNumber *applied = objc_getAssociatedObject(edc, DKProgressTimeAppliedInsetKey);
+    if (!applied || fabs(applied.doubleValue - inset) > 0.001) {
+        objc_setAssociatedObject(edc, DKProgressTimeAppliedInsetKey, @(inset), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     return inset;
 }
 
@@ -200,6 +211,11 @@ static void DKProgressTimeSyncMargin(AWEFeedProgressSlider *slider, CGFloat desi
 // 「两端」模式且进度条两侧空间足够同排显示时为 YES，否则回退下方。
 @property (nonatomic, readonly) BOOL inlineFits;
 @property (nonatomic, readonly) UILabel *leadingLabel;
+@property (nonatomic) NSInteger renderedStyle;
+@property (nonatomic) BOOL renderedWakeup;
+@property (nonatomic) NSInteger renderedElapsed;
+@property (nonatomic) NSInteger renderedTotal;
+@property (nonatomic) BOOL hasRendered;
 @property (nonatomic, readonly) UILabel *trailingLabel;
 - (void)setElapsed:(NSInteger)elapsed total:(NSInteger)total;
 - (void)syncVisibility;
@@ -222,6 +238,8 @@ static void DKProgressTimeSyncMargin(AWEFeedProgressSlider *slider, CGFloat desi
 }
 
 - (void)setElapsed:(NSInteger)elapsed total:(NSInteger)total {
+    elapsed = MAX(0, elapsed);
+    total = MAX(0, total);
     if (elapsed == _elapsed && total == _total) return;
     if (total != _total) {
         AWEArchEventDataController *edc = DKProgressTimeEDCOf(DKProgressTimeCore(self.slider));
@@ -259,22 +277,32 @@ static void DKProgressTimeSyncMargin(AWEFeedProgressSlider *slider, CGFloat desi
     DKProgressTimeStyle style = DKProgressTimeCurrentStyle();
     if (!slider || style == DKProgressTimeStyleOff) return;
 
-    NSInteger shownElapsed = _total > 0 ? MIN(_elapsed, _total) : _elapsed;
-    NSString *elapsed = style == DKProgressTimeStyleInline ? DKProgressTimeTextMatching(shownElapsed, _total)
-                                                           : DKProgressTimeText(shownElapsed);
-    NSString *total = DKProgressTimeText(_total);
-    CGFloat elapsedWhite = _wakeup ? 1.0 : 0.92;
-    CGFloat totalWhite = _wakeup ? 0.72 : 0.55;
     BOOL split = DKProgressTimeStyleSplit(style);
-    if (split) {
-        _leadingLabel.attributedText = DKProgressTimeRun(elapsed, elapsedWhite);
-        _trailingLabel.attributedText = DKProgressTimeRun(total, totalWhite);
-    } else {
-        NSMutableAttributedString *text = [[NSMutableAttributedString alloc] init];
-        [text appendAttributedString:DKProgressTimeRun(elapsed, elapsedWhite)];
-        [text appendAttributedString:DKProgressTimeRun(@" / ", 0.35)];
-        [text appendAttributedString:DKProgressTimeRun(total, totalWhite)];
-        _trailingLabel.attributedText = text;
+    // 每轮 layout 都会 refresh：文本相关状态未变时不重建 attributed string，
+    // 只继续下面的边距同步与几何排版。
+    if (!_hasRendered || _renderedStyle != (NSInteger)style || _renderedWakeup != _wakeup
+        || _renderedElapsed != _elapsed || _renderedTotal != _total) {
+        _hasRendered = YES;
+        _renderedStyle = (NSInteger)style;
+        _renderedWakeup = _wakeup;
+        _renderedElapsed = _elapsed;
+        _renderedTotal = _total;
+        NSInteger shownElapsed = _total > 0 ? MIN(_elapsed, _total) : _elapsed;
+        NSString *elapsed = style == DKProgressTimeStyleInline ? DKProgressTimeTextMatching(shownElapsed, _total)
+                                                               : DKProgressTimeText(shownElapsed);
+        NSString *total = DKProgressTimeText(_total);
+        CGFloat elapsedWhite = _wakeup ? 1.0 : 0.92;
+        CGFloat totalWhite = _wakeup ? 0.72 : 0.55;
+        if (split) {
+            _leadingLabel.attributedText = DKProgressTimeRun(elapsed, elapsedWhite);
+            _trailingLabel.attributedText = DKProgressTimeRun(total, totalWhite);
+        } else {
+            NSMutableAttributedString *text = [[NSMutableAttributedString alloc] init];
+            [text appendAttributedString:DKProgressTimeRun(elapsed, elapsedWhite)];
+            [text appendAttributedString:DKProgressTimeRun(@" / ", 0.35)];
+            [text appendAttributedString:DKProgressTimeRun(total, totalWhite)];
+            _trailingLabel.attributedText = text;
+        }
     }
     _leadingLabel.hidden = !split;
     CGFloat desired = style == DKProgressTimeStyleInline ? DKProgressTimeInlineInset(_total) : 0;
@@ -337,7 +365,7 @@ static void DKProgressTimeSync(UIView *container) {
         [container addSubview:view];
         view.slider = slider;
         AWEDProgressCoreContainer *core = DKProgressTimeCore(slider);
-        [view setElapsed:(NSInteger)floor([core lastProgressDuration]) total:DKProgressTimeTotal(core, 0)];
+        [view setElapsed:DKProgressTimeSeconds([core lastProgressDuration]) total:DKProgressTimeTotal(core, 0)];
     }
     view.slider = slider;
     view.frame = container.bounds;
@@ -421,7 +449,7 @@ void DKProgressTimeLayoutContainer(UIView *container) {
 
 - (void)updateProgressSliderWithTime:(double)time totalDuration:(double)duration {
     %orig;
-    [DKProgressTimeViewOf(self.progressSlider.superview) setElapsed:(NSInteger)floor(time)
+    [DKProgressTimeViewOf(self.progressSlider.superview) setElapsed:DKProgressTimeSeconds(time)
                                                               total:DKProgressTimeTotal(self, duration)];
 }
 

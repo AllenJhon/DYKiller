@@ -12,7 +12,16 @@ static char kDKDetailNavigationAppliedKey;
 static char kDKDetailNavigationDisabledKey;
 
 static BOOL DKDetailIsKind(id object, NSString *name) {
-    Class cls = NSClassFromString(name);
+    // 所有 AWEBaseElementView 的 layout/hitTest 都走这里，缓存已加载的类。
+    static NSMutableDictionary<NSString *, Class> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionary]; });
+    Class cls;
+    @synchronized (cache) { cls = cache[name]; }
+    if (!cls) {
+        cls = NSClassFromString(name);
+        if (cls) @synchronized (cache) { cache[name] = cls; }
+    }
     return cls && [object isKindOfClass:cls];
 }
 

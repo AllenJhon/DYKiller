@@ -58,7 +58,9 @@ UIView *DKNoteGlassTargetAtPoint(UIView *bar, CGPoint point) {
 }
 
 UIScrollView *DKNoteScrollerForBar(UIView *bar) {
-    Class scrollerClass = objc_getClass("AWETabListContainerScrollView");
+    // 每次顶栏同步多次调用；缓存类对象，查不到时不缓存以便迟到加载后重试。
+    static Class scrollerClass;
+    if (!scrollerClass) scrollerClass = objc_getClass("AWETabListContainerScrollView");
     for (UIView *sibling in bar.superview.subviews) {
         if (sibling == bar) continue;
         if ([sibling isKindOfClass:scrollerClass]) return (UIScrollView *)sibling;

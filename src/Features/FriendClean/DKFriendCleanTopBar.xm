@@ -114,6 +114,12 @@ NSString *DKFriendCleanTopBarStatus(void) {
 - (void)layoutSubviews {
     %orig;
     DKFriendTopBarTrack(&gDKFriendBubbles, self);
+    // 档位切到移除后宿主未必再写 hidden；布局时按记录的请求值重判，
+    // 避免胶囊只被淡出 mask 遮住却仍可点击。
+    if (DKFriendRemoved(DKKeyFriendDailyMode) && !self.isHidden) {
+        NSNumber *requested = objc_getAssociatedObject(self, &kDKFriendBubbleRequestedHiddenKey);
+        [self setHidden:requested ? requested.boolValue : self.isHidden];
+    }
     DKFriendBubbleApply(self);
 }
 

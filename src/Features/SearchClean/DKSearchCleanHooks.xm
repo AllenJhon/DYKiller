@@ -23,14 +23,17 @@
 %end
 %end
 
-%group DKSearchSources
+// 三个来源类可能分属不同框架、加载时机不同，拆组后各自在类出现时安装一次。
+%group DKSearchSourceLynx
 // Lynx 卡片的 abParams 与 settings 最终都经此交给 LynxView。
 %hook BDXLynxKitParams
 - (NSDictionary *)globalProps {
     return DKSearchCleanGlobalProps(%orig, self.originURL);
 }
 %end
+%end
 
+%group DKSearchSourceSettings
 // 原生中间页的各类型取值方法都汇到这里读取区块配置。
 %hook AWEBaseSettings
 - (id)objectForKeyPath:(NSString *)keyPath defaultValue:(id)defaultValue stable:(BOOL)stable {
@@ -38,7 +41,9 @@
     return [keyPath isEqualToString:DKSearchPageConfigKey] ? DKSearchCleanPageConfig(value) : value;
 }
 %end
+%end
 
+%group DKSearchSourceAB
 %hook AWESearchABTestServiceObjc
 + (BOOL)middlePageRankClose {
     return DKPrefBool(DKKeySearchRemoveAllRanks) || %orig;
@@ -57,7 +62,24 @@
 %end
 
 void DKSearchInstallNativeHooks(void) {
-    static BOOL ranksInstalled, voiceInstalled;
+    static BOOL ranksInstalled, voiceInstalled, lynxInstalled, settingsInstalled, abInstalled;
+    if (!lynxInstalled
+        && class_getInstanceMethod(NSClassFromString(@"BDXLynxKitParams"), @selector(globalProps))) {
+        %init(DKSearchSourceLynx);
+        lynxInstalled = YES;
+    }
+    if (!settingsInstalled
+        && class_getInstanceMethod(NSClassFromString(@"AWEBaseSettings"),
+                                   @selector(objectForKeyPath:defaultValue:stable:))) {
+        %init(DKSearchSourceSettings);
+        settingsInstalled = YES;
+    }
+    if (!abInstalled
+        && class_getClassMethod(NSClassFromString(@"AWESearchABTestServiceObjc"),
+                                @selector(middlePageRankClose))) {
+        %init(DKSearchSourceAB);
+        abInstalled = YES;
+    }
     Class ranks = NSClassFromString(@"AWESearchMiddleNATabViewComponent");
     if (!ranksInstalled && class_getClassMethod(ranks, @selector(filerTabDataModel:))) {
         %init(DKSearchRanks);
@@ -73,5 +95,5 @@ void DKSearchInstallNativeHooks(void) {
 }
 
 %ctor {
-    %init(DKSearchSources);
+    DKSearchInstallNativeHooks();
 }

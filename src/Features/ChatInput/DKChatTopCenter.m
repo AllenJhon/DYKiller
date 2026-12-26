@@ -74,7 +74,7 @@ DKChatTopCenterFrames DKChatTopCenterFramesMake(DKChatTopCenterSpec spec) {
         height += center[i]->size.height + kDKChatTopLineSpacing;
         width = MAX(width, center[i]->size.width);
     }
-    width = MIN(width + kDKChatTopCenterPadding * 2.0, CGRectGetWidth(row) - kDKChatTopCenterGap * 2.0);
+    width = MAX(0.0, MIN(width + kDKChatTopCenterPadding * 2.0, CGRectGetWidth(row) - kDKChatTopCenterGap * 2.0));
     frames.capsule = CGRectMake(CGRectGetMidX(row) - width * 0.5, CGRectGetMaxY(frames.avatar) - kDKChatTopCapsuleOverlap,
                                 width, height);
     frames.capsuleRadius = centerCount ? MIN(kDKChatTopCardRadius, height * 0.5) : height * 0.5;
