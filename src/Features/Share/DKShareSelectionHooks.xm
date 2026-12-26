@@ -1,6 +1,7 @@
 // DKShareSelectionHooks.xm — 分享评论选人后的状态同步与发送按钮布局入口。
 #import "DKShareSelectionHooks.h"
 #import "DKGlassGuard.h"
+#import <dlfcn.h>
 #import <mach-o/dyld.h>
 #import <objc/runtime.h>
 #import <stdlib.h>
@@ -109,7 +110,15 @@ static void DKShareSelectionInstall(void) {
 // AWEIMShareImpl 可能晚于插件加载；新映像出现时在主队列重试安装（各组只装一次）。
 static void DKShareSelectionImageAdded(const struct mach_header *header, intptr_t slide) {
     if (gSelectionSectionClass && gSendButtonClass) return;
-    dispatch_async(dispatch_get_main_queue(), ^{ DKShareSelectionInstall(); });
+    if ([NSUserDefaults.standardUserDefaults boolForKey:@"DYKillerBisectDisableShareRetry"]) return;
+    // 只对分享模块映像重试，避免启动期数百个已加载映像各塞一个主队列 block 反复扫描。
+    Dl_info info;
+    if (!dladdr(header, &info) || !info.dli_fname
+        || !strstr(info.dli_fname, "AWEIMShareImpl")) return;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_async(dispatch_get_main_queue(), ^{ DKShareSelectionInstall(); });
+    });
 }
 
 %ctor {

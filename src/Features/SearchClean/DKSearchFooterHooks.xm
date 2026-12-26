@@ -78,6 +78,8 @@ static void DKSearchApplyFooter(LynxUI *ui) {
 void DKSearchInstallFooterHooks(void) {
     static BOOL installed;
     if (installed) return;
+    // 二分门控：defaults 置 DYKillerBisectDisableSearchFooter=YES 可单独禁用此组 hook。
+    if ([NSUserDefaults.standardUserDefaults boolForKey:@"DYKillerBisectDisableSearchFooter"]) return;
     Class cls = NSClassFromString(@"LynxUI");
     if (class_getInstanceMethod(cls, @selector(setAccessibilityLabel:requestReset:))
         && class_getInstanceMethod(cls, @selector(propsDidUpdate))

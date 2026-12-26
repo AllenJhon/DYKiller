@@ -97,6 +97,7 @@ id DKFilterApplyArray(id array, DKFilterConfig config, DKFilterSource source,
     if (![array isKindOfClass:NSArray.class]) { if (result) *result = counts; return array; }
     NSArray *original = array;
     counts.input = counts.output = original.count;
+    if ([NSUserDefaults.standardUserDefaults boolForKey:@"DYKillerBisectDisableContentFilter"]) { if (result) *result = counts; return array; }
     BOOL ads = config.removeAds && (stage & DKFilterStageAds);
     BOOL live = config.removeLive && (stage & DKFilterStageLive);
     BOOL music = config.removeMusic && (stage & DKFilterStageMusic);
@@ -135,6 +136,12 @@ id DKFilterApplyArray(id array, DKFilterConfig config, DKFilterSource source,
             }
         }
         index++;
+    }
+    // 启动首批/缓存批被规则全删时宿主可能取首条越界或无限补拉；非空输入绝不返回空。
+    if (original.count && removed.count >= original.count) {
+        counts.output = original.count;
+        if (result) *result = counts;
+        return array;
     }
     counts.output -= removed.count;
     if (result) *result = counts;

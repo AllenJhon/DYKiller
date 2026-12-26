@@ -1,6 +1,7 @@
 // DKSettingsMigration.m — 旧布尔开关向三档单选模式键、旧文案隐藏开关向时长档位的一次性存储迁移。
 
 #import "DKSettingsMigration.h"
+#import <UIKit/UIKit.h>
 #import "DKGlassGuard.h"
 #import "DKKeys.h"
 
@@ -140,5 +141,17 @@ static void DKMigrateStoredSettings(void) {
 
 __attribute__((constructor))
 static void DKSettingsMigrationCtor(void) {
-    @try { DKMigrateStoredSettings(); } @catch (__unused NSException *e) {}
+    // 延后到启动完成后再迁移：ctor 期写 defaults 在宿主初始化前，异常存值/时序风险最高。
+    // 功能读侧对旧值均有 fallback/钳制，晚迁移不影响启动。
+    if ([NSUserDefaults.standardUserDefaults boolForKey:@"DYKillerBisectDisableMigration"]) return;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        [NSNotificationCenter.defaultCenter
+            addObserverForName:UIApplicationDidFinishLaunchingNotification
+                        object:nil
+                         queue:NSOperationQueue.mainQueue
+                    usingBlock:^(__unused NSNotification *note) {
+                        @try { DKMigrateStoredSettings(); } @catch (__unused NSException *e) {}
+                    }];
+    });
 }
