@@ -181,12 +181,12 @@ static void DKInfoApplyRows(UIStackView *stack, CGFloat offset, CGFloat shiftX) 
     NSMutableDictionary<NSValue *, NSNumber *> *kinds = [NSMutableDictionary dictionary];
     for (UIView *row in stack.arrangedSubviews) {
         DKInfoRowKind kind = DKInfoKindOfRowInStack(stack, row);
-        kinds[[NSValue valueWithPointer:row]] = @(kind);
+        kinds[[NSValue valueWithPointer:(__bridge const void *)row]] = @(kind);
         DKAdjustFade(row, DKInfoAlpha(row, kind), outset);
     }
     DKAdjustStackRows(stack, DKStackEdgeLeft,
                       ^CGFloat(UIView *row) {
-                          NSNumber *kind = kinds[[NSValue valueWithPointer:row]];
+                          NSNumber *kind = kinds[[NSValue valueWithPointer:(__bridge const void *)row]];
                           return DKInfoScale(kind ? (DKInfoRowKind)kind.integerValue : DKInfoRowOther);
                       },
                       ^CGFloat(UIView *row) { return DKInfoRowContentBottom(row); });
