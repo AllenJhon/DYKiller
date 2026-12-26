@@ -84,10 +84,9 @@ static void DKGlassResetPrefsIfUnsupported(void) {
     }
     // 旧版文案自动隐藏开关不在守卫表里，但新时长键被清后 hook 会回退读它，一并清掉防复活。
     [defaults removeObjectForKey:DKKeyGlassTabBarInfoAutoHide];
-    [defaults synchronize];
 }
 
 __attribute__((constructor))
 static void DKGlassGuardCtor(void) {
-    DKGlassResetPrefsIfUnsupported();
+    @try { DKGlassResetPrefsIfUnsupported(); } @catch (__unused NSException *e) {}
 }

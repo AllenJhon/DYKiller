@@ -167,10 +167,10 @@ static void DKInteractionTuckSchedule(void) {
 }
 
 void DKInteractionTuckNoteActivity(void) {
+    NSTimeInterval now = CACurrentMediaTime();
+    if (now - gDKInteractionLastTouchReset < 0.25) return; // 先节流，避免每触摸读偏好
     if (gDKInteractionTucked || !DKInteractionTuckEnabled() || DKInteractionTuckDelay() <= 0
         || !DKInteractionTuckGateOpen()) return;
-    NSTimeInterval now = CACurrentMediaTime();
-    if (now - gDKInteractionLastTouchReset < 0.25) return;
     gDKInteractionLastTouchReset = now;
     gDKInteractionTuckDeferrals = 0;
     DKInteractionTuckSchedule();
@@ -217,6 +217,9 @@ static const void *kDKInteractionTuckTapKey = &kDKInteractionTuckTapKey;
 
 void DKInteractionTuckPrepareStack(UIView *stack) {
     if (!stack) return;
+    // 门控/开关关闭时不加手势、不读偏好排计时（已贴边残状态仍需展开处理）
+    if (!gDKInteractionTucked && (!DKInteractionTuckSupported() || !DKInteractionTuckEnabled()
+        || DKInteractionTuckDelay() <= 0 || !DKInteractionTuckGateOpen())) return;
     if (!objc_getAssociatedObject(stack, kDKInteractionTuckTapKey)) {
         if (!gDKInteractionTuckTapTarget) {
             gDKInteractionTuckTapTarget = [[DKInteractionTuckTapTarget alloc] init];

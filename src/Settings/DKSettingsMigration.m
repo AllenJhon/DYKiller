@@ -135,10 +135,10 @@ static void DKMigrateStoredSettings(void) {
             changed = YES;
         }
     }
-    if (changed) [defaults synchronize];
+    (void)changed; // 不在 ctor 期 synchronize，避免启动阻塞 cfprefsd
 }
 
 __attribute__((constructor))
 static void DKSettingsMigrationCtor(void) {
-    DKMigrateStoredSettings();
+    @try { DKMigrateStoredSettings(); } @catch (__unused NSException *e) {}
 }

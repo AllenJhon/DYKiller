@@ -1084,7 +1084,7 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
     if (!CGAffineTransformEqualToTransform(host.transform, transform)) host.transform = transform;
     DKGlassPlaceCollapsePlatter(collapsePlatter, size.width, left, capsuleX, capsuleScale);
     // 底板刚被识别/落位：挂起的收缩目标在下一 runloop 重试，不在布局回调里直接形变防重入。
-    if (gHasPendingCollapsed && collapsePlatter) { gPendingRetryCount = 0; DKGlassRetryPendingCollapsed(); }
+    if (gHasPendingCollapsed && collapsePlatter) { DKGlassRetryPendingCollapsed(); } // 不清零计数，防 layout 反复重武装空转
     DKGlassPadElementsLayout(douyinBar, groupFrame);
     if (!available) return;
 

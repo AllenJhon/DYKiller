@@ -3,6 +3,7 @@
 #import "DKKeys.h"
 #import "DKPrompt.h"
 #import <UIKit/UIKit.h>
+#import <stdatomic.h>
 
 static const NSUInteger kDKBugLogMaxEntries = 200;
 static const NSUInteger kDKBugLogMaxMessage = 1000;
@@ -54,6 +55,8 @@ static NSString *DKTrim(NSString *text, NSUInteger max) {
 
 static NSMutableArray<NSDictionary *> *DKLoad(void) {
     @try {
+        NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtPath:DKFilePath() error:NULL];
+        if ([attrs[NSFileSize] unsignedLongLongValue] > 1024 * 1024) return [NSMutableArray array];
         NSData *data = [NSData dataWithContentsOfFile:DKFilePath()];
         if (!data.length) return [NSMutableArray array];
         id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
@@ -99,7 +102,11 @@ static void DKAppend(NSString *module, NSString *message, NSString *stack, BOOL 
             DKSave(entries);
         } @catch (__unused NSException *e) {}
     };
-    if (synchronous) dispatch_sync(DKQueue(), work);
+    if (synchronous) { // 异常上下文绝不无限等：超时放弃，优先让原 handler 跑
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        dispatch_async(DKQueue(), ^{ work(); dispatch_semaphore_signal(sem); });
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)));
+    }
     else dispatch_async(DKQueue(), work);
 }
 
@@ -152,7 +159,9 @@ void DKBugLogRecordError(NSString *module, NSError *error, NSString *context, BO
 
 static NSUncaughtExceptionHandler *gDKPreviousHandler;
 
+static _Atomic int gDKInExceptionHandler;
 static void DKExceptionHandler(NSException *exception) {
+    if (atomic_exchange(&gDKInExceptionHandler, 1)) { if (gDKPreviousHandler) gDKPreviousHandler(exception); return; }
     @try {
         NSString *stack = DKTrim([exception.callStackSymbols componentsJoinedByString:@"\n"] ?: @"", kDKBugLogMaxStack);
         DKAppend(@"未捕获异常",
@@ -163,12 +172,29 @@ static void DKExceptionHandler(NSException *exception) {
 }
 
 void DKBugLogInstallExceptionHandler(void) {
+    // 延后到 didFinishLaunching 后安装：ctor 期装会被抖音崩溃上报覆盖，
+    // 且避免在 dyld 初始化期与宿主 handler 竞争。链在宿主 handler 之上。
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        @try {
-            gDKPreviousHandler = NSGetUncaughtExceptionHandler();
-            NSSetUncaughtExceptionHandler(DKExceptionHandler);
-        } @catch (__unused NSException *e) {}
+        void (^install)(void) = ^{
+            @try {
+                NSUncaughtExceptionHandler *cur = NSGetUncaughtExceptionHandler();
+                if (cur == DKExceptionHandler) return;
+                gDKPreviousHandler = cur;
+                if (gDKPreviousHandler != DKExceptionHandler)
+                    NSSetUncaughtExceptionHandler(DKExceptionHandler);
+            } @catch (__unused NSException *e) {}
+        };
+        __block id token = nil;
+        token = [NSNotificationCenter.defaultCenter
+            addObserverForName:UIApplicationDidFinishLaunchingNotification object:nil
+            queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) {
+                install();
+                if (token) [NSNotificationCenter.defaultCenter removeObserver:token];
+            }];
+        // 若通知已发过（迟到注入），5 秒后兜底安装
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), install);
     });
 }
 
