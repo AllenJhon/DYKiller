@@ -480,9 +480,11 @@ static void DKShareDetachPanel(UIView *slot) {
 static void DKShareRememberClose(UIButton *button) {
     if (objc_getAssociatedObject(button, &kCloseOriginalStyleKey)) return;
     objc_setAssociatedObject(button, &kCloseOriginalStyleKey, @(button.overrideUserInterfaceStyle), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (button.configuration) {
-        objc_setAssociatedObject(button, &kCloseOriginalConfigKey,
-                                 button.configuration, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (@available(iOS 15.0, *)) {
+        if (button.configuration) {
+            objc_setAssociatedObject(button, &kCloseOriginalConfigKey,
+                                     button.configuration, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
     }
     UIImage *image = button.currentImage ?: button.imageView.image;
     if (image) {
@@ -504,11 +506,15 @@ static void DKShareRestoreClose(UIButton *button) {
     DKShareRemoveCloseOverlay(button);
     UIButtonConfiguration *config = objc_getAssociatedObject(button, &kCloseOriginalConfigKey);
     UIImage *image = objc_getAssociatedObject(button, &kCloseOriginalImageKey);
-    if (config) {
-        button.configuration = config;
-    } else if (objc_getAssociatedObject(button, &kCloseModeKey)) {
-        button.configuration = nil;
-        if (image) [button setImage:image forState:UIControlStateNormal];
+    if (@available(iOS 15.0, *)) {
+        if (config) {
+            button.configuration = config;
+        } else if (objc_getAssociatedObject(button, &kCloseModeKey)) {
+            button.configuration = nil;
+            if (image) [button setImage:image forState:UIControlStateNormal];
+        }
+    } else if (image) {
+        [button setImage:image forState:UIControlStateNormal];
     }
     NSNumber *originalStyle = objc_getAssociatedObject(button, &kCloseOriginalStyleKey);
     NSNumber *appliedStyle = objc_getAssociatedObject(button, &kCloseAppliedStyleKey);
@@ -1478,9 +1484,8 @@ static void DKShareRefreshVisible(void) {
     while (parent && ![parent isKindOfClass:%c(AWESharePanelContainerViewController)]) {
         parent = parent.parentViewController;
     }
-    if ([parent isKindOfClass:%c(AWESharePanelContainerViewController)]
-        && @available(iOS 26.0, *)) {
-        DKShareSync((AWESharePanelContainerViewController *)parent);
+    if ([parent isKindOfClass:%c(AWESharePanelContainerViewController)]) {
+        if (@available(iOS 26.0, *)) DKShareSync((AWESharePanelContainerViewController *)parent);
     }
 }
 
@@ -1490,9 +1495,8 @@ static void DKShareRefreshVisible(void) {
     while (parent && ![parent isKindOfClass:%c(AWESharePanelContainerViewController)]) {
         parent = parent.parentViewController;
     }
-    if ([parent isKindOfClass:%c(AWESharePanelContainerViewController)]
-        && @available(iOS 26.0, *)) {
-        DKShareSync((AWESharePanelContainerViewController *)parent);
+    if ([parent isKindOfClass:%c(AWESharePanelContainerViewController)]) {
+        if (@available(iOS 26.0, *)) DKShareSync((AWESharePanelContainerViewController *)parent);
     }
 }
 

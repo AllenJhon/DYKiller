@@ -227,9 +227,11 @@ static void DKNotiRememberCorners(UIView *view) {
     if (!view || objc_getAssociatedObject(view, &kCornerRadiusKey)) return;
     objc_setAssociatedObject(view, &kCornerRadiusKey,
                              @(view.layer.cornerRadius), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if ([view respondsToSelector:@selector(cornerConfiguration)]) {
-        objc_setAssociatedObject(view, &kCornerConfigKey,
-                                 view.cornerConfiguration, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (@available(iOS 26.0, *)) {
+        if ([view respondsToSelector:@selector(cornerConfiguration)]) {
+            objc_setAssociatedObject(view, &kCornerConfigKey,
+                                     view.cornerConfiguration, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
     }
 }
 
@@ -269,8 +271,10 @@ static void DKNotiApplyCapsule(UIView *view) API_AVAILABLE(ios(26.0)) {
 static void DKNotiRestoreCorners(UIView *view) {
     NSNumber *radius = objc_getAssociatedObject(view, &kCornerRadiusKey);
     if (!view || !radius) return;
-    if ([view respondsToSelector:@selector(setCornerConfiguration:)]) {
-        view.cornerConfiguration = objc_getAssociatedObject(view, &kCornerConfigKey);
+    if (@available(iOS 26.0, *)) {
+        if ([view respondsToSelector:@selector(setCornerConfiguration:)]) {
+            view.cornerConfiguration = objc_getAssociatedObject(view, &kCornerConfigKey);
+        }
     }
     view.layer.cornerRadius = radius.doubleValue;
     objc_setAssociatedObject(view, &kCornerRadiusKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -452,7 +456,7 @@ static void DKNotiRestoreAction(UIButton *button) API_AVAILABLE(ios(15.0)) {
     if (!button || (!objc_getAssociatedObject(button, &kActionClearKey)
                     && !objc_getAssociatedObject(button, &kActionForegroundKey))) return;
     UIButtonConfiguration *original = objc_getAssociatedObject(button, &kActionConfigKey);
-    button.configuration = original;
+    if (@available(iOS 15.0, *)) button.configuration = original;
     UIColor *color = objc_getAssociatedObject(button, &kActionColorKey);
     if (color) button.backgroundColor = color;
     if (!original) {
