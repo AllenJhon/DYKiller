@@ -14,7 +14,6 @@ static const CGFloat kDKSearchPanelRadiusMin = 16.0;
 static const CGFloat kDKSearchPanelRadiusMax = 26.0;
 static const CGFloat kDKSearchPanelTop = 8.0;
 static const CGFloat kDKSearchPanelGap = 12.0;
-static const CGFloat kDKSearchPanelMinHeight = 44.0;
 static NSString *const kDKSearchNavBarClass = @"AWENavigationBar";
 static CGFloat DKSearchClamp(CGFloat value, CGFloat low, CGFloat high) {
     return MIN(MAX(value, low), high);
