@@ -639,8 +639,10 @@ static void DKNotiApplyHint(AWEInnerPushCommonView *common) {
 #pragma mark - 同步
 
 static void DKNotiRestoreCommon(AWEInnerPushCommonView *common) {
-    if ([common respondsToSelector:@selector(rightActionButton)]) {
-        DKNotiRestoreAction(common.rightActionButton);
+    if (@available(iOS 15.0, *)) {
+        if ([common respondsToSelector:@selector(rightActionButton)]) {
+            DKNotiRestoreAction(common.rightActionButton);
+        }
     }
     if ([common respondsToSelector:@selector(leftExtraIconBackgroundView)]) {
         DKNotiRestoreBadge(common.leftExtraIconBackgroundView);
