@@ -2,7 +2,7 @@
 
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
-#import <Logos/Logos.h>
+#import <logos/logos.h>
 #import "../../Shared/DKKeys.h"
 #import "../../Shared/DKUtils.h"
 #import "../../Headers/DouyinHeaders.h"
