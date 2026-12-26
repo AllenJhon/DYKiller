@@ -7,6 +7,7 @@
 #import "DKMediaSaveDiagnostics.h"
 #import "DKMediaSaveHUD.h"
 #import "DKPrompt.h"
+#import "DKBugLog.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DKUtils.h"
@@ -433,9 +434,13 @@ static void DKSweepOrphans(void) {
             [haptic notificationOccurred:UINotificationFeedbackTypeSuccess];
         }
     } else if (self.saved) {
+        DKBugLogRecord(@"媒体保存", [NSString stringWithFormat:@"部分失败（成功 %lu，失败 %lu）：%@",
+            (unsigned long)self.saved, (unsigned long)self.failed, self.lastError ?: @"未知原因"]);
         NSString *title = [NSString stringWithFormat:@"已保存 %lu 项，失败 %lu 项", (unsigned long)self.saved, (unsigned long)self.failed];
         [self.hud showResult:DKMediaHUDStateFailure title:title subtitle:self.lastError];
     } else {
+        DKBugLogRecord(@"媒体保存", [NSString stringWithFormat:@"%@失败：%@",
+            self.audioOnly ? @"音乐下载" : @"保存", self.lastError ?: @"未知原因"]);
         [self.hud showResult:DKMediaHUDStateFailure title:self.audioOnly ? @"下载失败" : @"保存失败" subtitle:self.lastError ?: @"未知原因"];
     }
     if (gDKActiveTask == self) gDKActiveTask = nil;

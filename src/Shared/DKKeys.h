@@ -534,5 +534,7 @@ static NSString *const DKKeyProfileSettingsEntryName = @"DYKillerProfileSettings
 #pragma mark - 功能组：调试工具
 
 static NSString *const DKKeyDebugInspectorEnabled = @"DYKillerDebugInspectorEnabled";
+// Bug 记录页入口 identifier（不写值）；日志本体在 ApplicationSupport，不进备份。
+static NSString *const DKKeyBugLogPage = @"DYKillerBugLogPage";
 
 #endif /* DKKeys_h */

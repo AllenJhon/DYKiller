@@ -6,6 +6,7 @@
 #import "DKSettingsInternal.h"
 #import "DKGlassGuard.h"
 #import "DKKeys.h"
+#import "DKBugLog.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <objc/runtime.h>
 
@@ -225,6 +226,7 @@ static void DKCommit(DKBackupDocument *document, DKBackupMode mode) {
     if (!plan) {
         gDKBackupBusy = NO;
         DKBackupRecordOperation(DKModeName(mode), error.localizedDescription);
+        DKBugLogRecordError(@"备份工具", error, DKModeName(mode), NO);
         NSString *title = mode == DKBackupModeRestore ? @"恢复失败" : mode == DKBackupModeUndo ? @"撤销失败" : @"重置失败";
         DKShowAlert(presenter, title, error.localizedDescription);
         return;
@@ -279,6 +281,7 @@ static void DKExport(UIViewController *presenter) {
             if (!path) {
                 gDKBackupBusy = NO;
                 DKBackupRecordOperation(@"export", error.localizedDescription);
+                DKBugLogRecordError(@"备份工具", error, @"导出备份", NO);
                 DKShowAlert(presenter, @"备份失败", error.localizedDescription);
                 return;
             }
@@ -388,6 +391,7 @@ static void DKUndo(UIViewController *presenter) {
         gDKBackupBusy = NO;
         if (!snapshot) {
             DKRefreshRows();
+            DKBugLogRecordError(@"备份工具", error, @"撤销恢复", NO);
             DKShowAlert(DKSettingsCurrentPage(), @"撤销失败", error.localizedDescription);
             return;
         }
