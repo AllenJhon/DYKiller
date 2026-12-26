@@ -386,11 +386,11 @@ static void DKNotiDetachCard(AWEInnerNotificationContainerView *container) {
 
 #pragma mark - 回复键
 
-static BOOL DKNotiActionHasGlass(UIButton *button) {
+static BOOL DKNotiActionHasGlass(UIButton *button) API_AVAILABLE(ios(15.0)) {
     return button.configuration && objc_getAssociatedObject(button, &kActionClearKey);
 }
 
-static void DKNotiRememberAction(UIButton *button) {
+static void DKNotiRememberAction(UIButton *button) API_AVAILABLE(ios(15.0)) {
     if (!button || DKNotiActionHasGlass(button)) return;
     if (button.configuration && !objc_getAssociatedObject(button, &kActionConfigKey)) {
         objc_setAssociatedObject(button, &kActionConfigKey,
@@ -435,7 +435,7 @@ static UIButtonConfiguration *DKNotiMakeActionConfig(BOOL clear) API_AVAILABLE(i
     return config;
 }
 
-static void DKNotiWriteActionTitle(UIButton *button, UIButtonConfiguration *config) {
+static void DKNotiWriteActionTitle(UIButton *button, UIButtonConfiguration *config) API_AVAILABLE(ios(15.0)) {
     NSAttributedString *attributed = objc_getAssociatedObject(button, &kActionAttrTitleKey);
     NSString *title = objc_getAssociatedObject(button, &kActionTitleKey);
     UIColor *foreground = objc_getAssociatedObject(button, &kActionForegroundKey);
@@ -447,7 +447,7 @@ static void DKNotiWriteActionTitle(UIButton *button, UIButtonConfiguration *conf
     if (foreground) config.baseForegroundColor = foreground;
 }
 
-static void DKNotiRestoreAction(UIButton *button) {
+static void DKNotiRestoreAction(UIButton *button) API_AVAILABLE(ios(15.0)) {
     // 是否接管以玻璃标记为准；前景色可能为空，不能用它作恢复门槛。
     if (!button || (!objc_getAssociatedObject(button, &kActionClearKey)
                     && !objc_getAssociatedObject(button, &kActionForegroundKey))) return;
