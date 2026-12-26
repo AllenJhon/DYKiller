@@ -70,6 +70,13 @@ static AWESettingItemModel *DKInteractionDisplayItem(NSString *key, NSString *ti
         return DKSettingsWithInfo(item, @"整体上移右侧头像、互动按钮和音乐，只增大音乐与进度条的间距；0 pt 为抖音原位。");
     });
 
+    DKSettingsRegister(DKKeyInteractionGlass, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyInteractionGlass, @"互动按钮液态玻璃",
+                                                 @"给头像、点赞、评论、收藏、分享加半透明毛玻璃胶囊底");
+        DKSettingsOnChange(item, ^{ DKInteractionAppearanceRefresh(); });
+        return DKSettingsWithInfo(item, @"开启后右侧互动按钮垫液态玻璃底（半透明毛玻璃、圆角胶囊、高光边缘），不影响点击；默认关闭，需 iOS 26。");
+    });
+
     DKSettingsRegister(DKKeyInteractionDisplay, ^AWESettingItemModel *{
         return DKInteractionDisplayItem(DKKeyInteractionDisplay, @"互动按钮",
                                         @"默认显示；隐藏只隐藏按钮内容，原位置仍可点击；移除同时取消按钮占位与点击，右侧栏其余元素按抖音原生排布收拢。");

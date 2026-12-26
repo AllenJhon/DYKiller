@@ -20,6 +20,12 @@ BOOL DKInteractionRowRemoved(UIView *row);
 /// 设置改变后立即刷新当前页面上的播放交互层。
 void DKInteractionAppearanceRefresh(void);
 
+/// 是否为右侧互动栈（左右栈同类，靠内容区分）；供互动栏贴边的命中判定复用同一识别。
+BOOL DKInteractionIsRightStackView(AWEElementStackView *stack);
+
+/// 已见过的右侧互动栈（弱引用表快照，含离屏/预加载栈）。
+NSArray<AWEElementStackView *> *DKInteractionRightStacks(void);
+
 /// 输出当前可见右侧交互层状态，供调试探针使用。
 NSString *DKInteractionAppearanceStatus(void);
 

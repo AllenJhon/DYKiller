@@ -301,6 +301,10 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                 ]),
                 DKSection(@"位置", @[
                     DKRow(DKKeyInteractionOffset, @"ic_doublearrowup_outlined_20"),
+                    DKRow(DKKeyInteractionTuck, @"ic_clock_outlined_20"),
+                ]),
+                DKSection(@"液态玻璃", @[
+                    DKRow(DKKeyInteractionGlass, @"ic_module_outlined_20"),
                 ]),
                 DKSection(@"显示方式", @[
                     DKRow(DKKeyInteractionDisplay, @"ic_module_outlined_20"),

@@ -158,6 +158,10 @@ static NSString *const DKKeyAvatarRingDisplay     = @"DYKillerAvatarRingDisplay"
 static NSString *const DKKeyFollowButtonDisplay   = @"DYKillerFollowButtonDisplayMode";
 // 互动区域上移：0–100 pt，默认 0（抖音原位）；头像、互动按钮、音乐整体上移。
 static NSString *const DKKeyInteractionOffset     = @"DYKillerInteractionOffset";
+// 互动栏闲置自动贴边开关：未写入默认开；秒数复用底栏的 DKKeyGlassTabBarAutoTuck。
+static NSString *const DKKeyInteractionTuck       = @"DYKillerInteractionTuck";
+// 互动按钮液态玻璃底（头像/点赞/评论/收藏/分享）：布尔，默认关，iOS 26+ 守卫。
+static NSString *const DKKeyInteractionGlass      = @"DYKillerInteractionGlass";
 
 #pragma mark - 功能组：昵称文案
 
