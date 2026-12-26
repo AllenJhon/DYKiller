@@ -354,8 +354,12 @@ static void DKVizSetVisible(BOOL visible) {
             if (gLevels[k] > 0.002f) { settled = NO; break; }
         }
     }
-    link.preferredFrameRateRange = settled ? CAFrameRateRangeMake(8, 15, 10)
-                                           : CAFrameRateRangeMake(30, 60, 60);
+    if (@available(iOS 15.0, *)) {
+        link.preferredFrameRateRange = settled ? CAFrameRateRangeMake(8, 15, 10)
+                                               : CAFrameRateRangeMake(30, 60, 60);
+    } else {
+        link.preferredFramesPerSecond = settled ? 10 : 60;
+    }
     if (settled) return;
 
     if (gFluid) DKVizApplyFluid(gCapsuleFrame, gPlusFrame);
@@ -464,7 +468,11 @@ void DKAudioVisualizerLayout(UIView *douyinBar) {
     if (!gLink) {
         gDriver = [[DKAudioVisualizerDriver alloc] init];
         gLink = [CADisplayLink displayLinkWithTarget:gDriver selector:@selector(tick:)];
-        gLink.preferredFrameRateRange = CAFrameRateRangeMake(30, 60, 60);
+        if (@available(iOS 15.0, *)) {
+            gLink.preferredFrameRateRange = CAFrameRateRangeMake(30, 60, 60);
+        } else {
+            gLink.preferredFramesPerSecond = 60;
+        }
         gLastTimestamp = 0;
         [gLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     }

@@ -455,7 +455,7 @@ static void DKNotiRestoreAction(UIButton *button) API_AVAILABLE(ios(15.0)) {
     // 是否接管以玻璃标记为准；前景色可能为空，不能用它作恢复门槛。
     if (!button || (!objc_getAssociatedObject(button, &kActionClearKey)
                     && !objc_getAssociatedObject(button, &kActionForegroundKey))) return;
-    UIButtonConfiguration *original = objc_getAssociatedObject(button, &kActionConfigKey);
+    id original = objc_getAssociatedObject(button, &kActionConfigKey);
     if (@available(iOS 15.0, *)) button.configuration = original;
     UIColor *color = objc_getAssociatedObject(button, &kActionColorKey);
     if (color) button.backgroundColor = color;

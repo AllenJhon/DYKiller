@@ -504,7 +504,7 @@ static void DKShareRestoreClose(UIButton *button) {
     if (!button) return;
     [gCloseButtons removeObject:button];
     DKShareRemoveCloseOverlay(button);
-    UIButtonConfiguration *config = objc_getAssociatedObject(button, &kCloseOriginalConfigKey);
+    id config = objc_getAssociatedObject(button, &kCloseOriginalConfigKey);
     UIImage *image = objc_getAssociatedObject(button, &kCloseOriginalImageKey);
     if (@available(iOS 15.0, *)) {
         if (config) {
